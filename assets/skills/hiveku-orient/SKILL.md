@@ -194,8 +194,9 @@ the memory_* tools.
   variables (an environment group), with a note on each name saying what it is for. Choose a key by its name and
   note (`env_group_get`, or `project_secrets_list` with `metadata_only: true`): these reads never return a value. A
   site's value that is not hidden reaches you only through `project_secrets_reveal`, after a person approves it; a
-  hidden value, and a group's, never does. When the copy tools are among your tools, the server copies a stored key,
-  never through you:
+  hidden value never does. A group has no reveal of its own: a group's value that is not hidden comes back only the
+  same way, through the reveal of a site that links the group or picks the name (`from_groups` names the group).
+  When the copy tools are among your tools, the server copies a stored key, never through you:
   - to share a site's key with other sites, copy it into a group with `env_group_copy_from_site`, then link the group
     (`env_group_link`) or pick the name (`env_group_pick`);
   - copying from a group into a site (`project_secrets_copy_from_group`) makes it that site's own value, which later
