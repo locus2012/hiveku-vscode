@@ -1855,6 +1855,17 @@ const HIVEKU_ASK: string[] = [
   // (0.5.74). Written before the tool server serves them. No read glob matches either name. Appended last.
   'mcp__hiveku__env_group_pick',
   'mcp__hiveku__env_group_unpick',
+  // The server-side copies of a stored key (2026-11-28, key hand-off step 2): env_group_copy_from_site copies a site's
+  // stored values into an account environment group, which every site using the group gets in its live functions at
+  // once; project_secrets_copy_from_group copies a group's values into a site's own variables; and
+  // project_secrets_copy_between_environments copies between a site's environments, into production too. Each writes
+  // through the same paths as env_group_set and project_secrets_set above, and with replace: true it overwrites a value
+  // nobody can see to compare. Every call asks, in auto mode too, as on the Claude Code plugin's ask list
+  // (LIVE_CHANGE_WRITES, 0.27.330) and in the Codex plugin (0.3.119) and hiveku-sync (0.5.76). Written before the tool
+  // server serves them. No read glob matches any of the three. Appended last, in this order.
+  'mcp__hiveku__env_group_copy_from_site',
+  'mcp__hiveku__project_secrets_copy_from_group',
+  'mcp__hiveku__project_secrets_copy_between_environments',
 ];
 
 /**

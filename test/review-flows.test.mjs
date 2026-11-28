@@ -1087,8 +1087,16 @@ describe('what the extension writes and wires', () => {
       'the two environment group pick asks come after the experiment and shared budget writes',
     );
     assert.ok(
-      ask.trimEnd().endsWith("  'mcp__hiveku__env_group_pick',\n" + "  'mcp__hiveku__env_group_unpick',"),
-      'the newest ask rules, picking and unpicking an environment group\'s variables (MCP #707), go at the END',
+      ask.indexOf("'mcp__hiveku__env_group_unpick'") < ask.indexOf("'mcp__hiveku__env_group_copy_from_site'"),
+      'the three copies come after picking and unpicking an environment group\'s variables (MCP #707)',
+    );
+    assert.ok(
+      ask.trimEnd().endsWith(
+        "  'mcp__hiveku__env_group_copy_from_site',\n" +
+          "  'mcp__hiveku__project_secrets_copy_from_group',\n" +
+          "  'mcp__hiveku__project_secrets_copy_between_environments',",
+      ),
+      'the newest ask rules, the server-side copies of a stored key, go at the END',
     );
   });
 
