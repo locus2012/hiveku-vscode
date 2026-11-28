@@ -1866,6 +1866,24 @@ const HIVEKU_ASK: string[] = [
   'mcp__hiveku__env_group_copy_from_site',
   'mcp__hiveku__project_secrets_copy_from_group',
   'mcp__hiveku__project_secrets_copy_between_environments',
+  // The Webflow live writes (2026-11-28): webflow_cms_item_create_live, webflow_cms_item_update_live and
+  // webflow_cms_item_update_live_bulk change CMS items visitors see at once, with no site publish (one to 100 items);
+  // webflow_script_register_inline and webflow_script_register_hosted register a script on the Webflow site for good
+  // (the Webflow API has no way to remove one); webflow_hiveku_snippet_remove takes the Hiveku snippet off every page
+  // on the next publish; and webflow_product_create, webflow_product_update and webflow_inventory_update change a live
+  // store's products, prices and stock at once. Each needs a server confirm that the model can fill in itself, so a
+  // person decides each here, as in the Claude Code plugin (0.27.327), the Codex plugin (0.3.119) and hiveku-sync
+  // (0.5.76). No command this extension writes runs any of them. No name ends in _get or _list or holds _list_, so no
+  // read glob approves one. Appended last, in the Claude Code plugin's order.
+  'mcp__hiveku__webflow_cms_item_create_live',
+  'mcp__hiveku__webflow_cms_item_update_live',
+  'mcp__hiveku__webflow_cms_item_update_live_bulk',
+  'mcp__hiveku__webflow_script_register_inline',
+  'mcp__hiveku__webflow_script_register_hosted',
+  'mcp__hiveku__webflow_hiveku_snippet_remove',
+  'mcp__hiveku__webflow_product_create',
+  'mcp__hiveku__webflow_product_update',
+  'mcp__hiveku__webflow_inventory_update',
 ];
 
 /**

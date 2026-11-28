@@ -1091,12 +1091,24 @@ describe('what the extension writes and wires', () => {
       'the three copies come after picking and unpicking an environment group\'s variables (MCP #707)',
     );
     assert.ok(
-      ask.trimEnd().endsWith(
+      ask.includes(
         "  'mcp__hiveku__env_group_copy_from_site',\n" +
           "  'mcp__hiveku__project_secrets_copy_from_group',\n" +
-          "  'mcp__hiveku__project_secrets_copy_between_environments',",
+          "  'mcp__hiveku__project_secrets_copy_between_environments',\n",
       ),
-      'the newest ask rules, the server-side copies of a stored key, go at the END',
+      'the server-side copies of a stored key are listed together',
+    );
+    assert.ok(
+      ask.indexOf("'mcp__hiveku__project_secrets_copy_between_environments'") < ask.indexOf("'mcp__hiveku__webflow_cms_item_create_live'"),
+      'the Webflow live writes come after the copies',
+    );
+    assert.ok(
+      ask.trimEnd().endsWith(
+        "  'mcp__hiveku__webflow_product_create',\n" +
+          "  'mcp__hiveku__webflow_product_update',\n" +
+          "  'mcp__hiveku__webflow_inventory_update',",
+      ),
+      'the newest ask rules, the Webflow live writes, go at the END',
     );
   });
 
