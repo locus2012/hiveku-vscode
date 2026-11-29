@@ -1087,8 +1087,32 @@ describe('what the extension writes and wires', () => {
       'the two environment group pick asks come after the experiment and shared budget writes',
     );
     assert.ok(
-      ask.trimEnd().endsWith("  'mcp__hiveku__env_group_pick',\n" + "  'mcp__hiveku__env_group_unpick',"),
-      'the newest ask rules, picking and unpicking an environment group\'s variables (MCP #707), go at the END',
+      ask.indexOf("'mcp__hiveku__env_group_unpick'") < ask.indexOf("'mcp__hiveku__env_group_copy_from_site'"),
+      'the three copies come after picking and unpicking an environment group\'s variables (MCP #707)',
+    );
+    assert.ok(
+      ask.includes(
+        "  'mcp__hiveku__env_group_copy_from_site',\n" +
+          "  'mcp__hiveku__project_secrets_copy_from_group',\n" +
+          "  'mcp__hiveku__project_secrets_copy_between_environments',\n",
+      ),
+      'the server-side copies of a stored key are listed together',
+    );
+    assert.ok(
+      ask.indexOf("'mcp__hiveku__project_secrets_copy_between_environments'") < ask.indexOf("'mcp__hiveku__webflow_cms_item_create_live'"),
+      'the Webflow live writes come after the copies',
+    );
+    assert.ok(
+      ask.trimEnd().endsWith(
+        "  'mcp__hiveku__wordpress_seo_meta_update',\n" +
+          "  'mcp__hiveku__wordpress_wc_product_upsert',\n" +
+          "  'mcp__hiveku__wordpress_wc_product_delete',",
+      ),
+      'the newest ask rules, the WordPress REST writes, go at the END',
+    );
+    assert.ok(
+      ask.indexOf("'mcp__hiveku__webflow_inventory_update'") < ask.indexOf("'mcp__hiveku__wordpress_post_delete'"),
+      'the WordPress REST writes come after the Webflow live writes',
     );
   });
 
