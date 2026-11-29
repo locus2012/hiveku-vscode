@@ -50,6 +50,12 @@ const PENDING_TOOLS_MODULE = new URL(
   '../../hiveku-claude-plugin/test/pending-tools.mjs',
   import.meta.url,
 );
+// The plugin's tool index, generated from what the live server serves (gen-tool-index.mjs): it also carries the tools
+// runtime modules register (Webflow live CMS writes, WordPress REST), which the Olympus registry build never lists.
+const PLUGIN_TOOL_INDEX = new URL(
+  '../../hiveku-claude-plugin/lib/tool-index.json',
+  import.meta.url,
+).pathname;
 
 const src = readFileSync(SRC, 'utf8');
 
@@ -211,7 +217,14 @@ if (!existsSync(REGISTRY)) {
   const pendingTools = existsSync(PENDING_TOOLS_MODULE.pathname)
     ? [...((await import(PENDING_TOOLS_MODULE.href)).PENDING_TOOLS?.keys() ?? [])]
     : [];
-  const known = new Set([...all.map((t) => t.name), 'hiveku_batch', ...paidReads, ...pendingTools]);
+  // A tool the live server serves (the plugin's index) is known too, though no Olympus registry entry names it.
+  let liveTools = [];
+  if (existsSync(PLUGIN_TOOL_INDEX)) {
+    const index = JSON.parse(readFileSync(PLUGIN_TOOL_INDEX, 'utf8'));
+    const entries = Array.isArray(index) ? index : (index.tools ?? []);
+    liveTools = entries.map((entry) => (typeof entry === 'string' ? entry : entry?.name)).filter(Boolean);
+  }
+  const known = new Set([...all.map((t) => t.name), 'hiveku_batch', ...paidReads, ...pendingTools, ...liveTools]);
   const unknownAsk = [...asked].filter((n) => !known.has(n));
   if (unknownAsk.length) {
     console.warn(
