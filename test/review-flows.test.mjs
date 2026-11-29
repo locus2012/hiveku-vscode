@@ -1104,11 +1104,15 @@ describe('what the extension writes and wires', () => {
     );
     assert.ok(
       ask.trimEnd().endsWith(
-        "  'mcp__hiveku__webflow_product_create',\n" +
-          "  'mcp__hiveku__webflow_product_update',\n" +
-          "  'mcp__hiveku__webflow_inventory_update',",
+        "  'mcp__hiveku__wordpress_seo_meta_update',\n" +
+          "  'mcp__hiveku__wordpress_wc_product_upsert',\n" +
+          "  'mcp__hiveku__wordpress_wc_product_delete',",
       ),
-      'the newest ask rules, the Webflow live writes, go at the END',
+      'the newest ask rules, the WordPress REST writes, go at the END',
+    );
+    assert.ok(
+      ask.indexOf("'mcp__hiveku__webflow_inventory_update'") < ask.indexOf("'mcp__hiveku__wordpress_post_delete'"),
+      'the WordPress REST writes come after the Webflow live writes',
     );
   });
 

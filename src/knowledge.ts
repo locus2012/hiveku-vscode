@@ -1884,6 +1884,18 @@ const HIVEKU_ASK: string[] = [
   'mcp__hiveku__webflow_product_create',
   'mcp__hiveku__webflow_product_update',
   'mcp__hiveku__webflow_inventory_update',
+  // The WordPress REST writes (2026-11-28): wordpress_post_delete, wordpress_media_upload, wordpress_media_delete and
+  // wordpress_seo_meta_update change a live WordPress site at once, and wordpress_wc_product_upsert and
+  // wordpress_wc_product_delete change a live WooCommerce store at once. The Claude Code plugin asks before each since
+  // 0.27.330, as do the Codex plugin (0.3.119) and hiveku-sync (0.5.76). No command this extension writes runs any of
+  // them, and no name ends in _get or _list or holds _list_, so no read glob approves one. Appended last, in the
+  // Claude Code plugin's order.
+  'mcp__hiveku__wordpress_post_delete',
+  'mcp__hiveku__wordpress_media_upload',
+  'mcp__hiveku__wordpress_media_delete',
+  'mcp__hiveku__wordpress_seo_meta_update',
+  'mcp__hiveku__wordpress_wc_product_upsert',
+  'mcp__hiveku__wordpress_wc_product_delete',
 ];
 
 /**

@@ -110,9 +110,9 @@ locale.
 | `webflow_cms_item_update_bulk` | LIVE | - |
 | `webflow_cms_item_delete` | LIVE | confirm |
 | `webflow_cms_item_delete_bulk` | LIVE | confirm |
-| `webflow_cms_item_create_live` | INCOMING | confirm |
-| `webflow_cms_item_update_live` | INCOMING | confirm |
-| `webflow_cms_item_update_live_bulk` | INCOMING | confirm |
+| `webflow_cms_item_create_live` | LIVE | confirm |
+| `webflow_cms_item_update_live` | LIVE | confirm |
+| `webflow_cms_item_update_live_bulk` | LIVE | confirm |
 | `webflow_cms_item_publish` | LIVE | confirm |
 | `webflow_cms_item_unpublish` | LIVE | confirm |
 | `webflow_cms_item_unpublish_bulk` | LIVE | confirm |
@@ -177,7 +177,7 @@ locale.
 | `webflow_wellknown_create` | LIVE | Enterprise, confirm |
 | `webflow_wellknown_delete` | LIVE | Enterprise, confirm |
 | `webflow_activity_log_list` | LIVE | Enterprise |
-| `webflow_site_plan_get` | INCOMING | Enterprise |
+| `webflow_site_plan_get` | LIVE | Enterprise |
 
 Webhooks in that table are for FOREIGN URLs only. Hiveku registers its own receiver on
 the site's connection (thirteen `webflow*Trigger` workflow nodes fire from it, verified,
