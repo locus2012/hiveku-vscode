@@ -714,6 +714,16 @@ const HIVEKU_ALLOW: string[] = [
   // glob, project_vcs_temp_envs_list and project_vcs_temp_envs_requests_list the *_list glob). Its ten writes match no
   // glob here and are on HIVEKU_ASK.
   'mcp__hiveku__project_vcs_temp_envs_find',
+  // The visual editor's reads (2026-11-30, MCP #747): whether a branch's editor index is ready, new element IDs for
+  // code an agent writes, what one element is and why it cannot be edited, and the saved hiveku-editor/ map checked
+  // against its rules. All four are GETs with readOnlyHint, named by NAME because none matches a glob in this list
+  // (there is deliberately no '*_status' glob). site_editor_mint_ids writes nothing and reserves nothing, so the IDs
+  // are minted right before the code is written; site_editor_status writes no row, though a read of an index older
+  // than the latest save queues a fresh index of that branch.
+  'mcp__hiveku__site_editor_status',
+  'mcp__hiveku__site_editor_mint_ids',
+  'mcp__hiveku__site_editor_explain',
+  'mcp__hiveku__site_editor_map_validate',
   // Version history + checkpoints — READ + DRY-RUN only (the actual restores
   // stay behind a confirm; creating a checkpoint is safe/additive).
   'mcp__hiveku__project_version_log',
