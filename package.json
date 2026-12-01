@@ -1,8 +1,8 @@
 {
   "name": "hiveku-vscode",
   "displayName": "Hiveku",
-  "description": "Native Source Control for Hiveku site projects: clone into ~/.hiveku/accounts, diff, commit versions, push, pull, branch, merge, review pull requests, inspect history, and sync .env.local.",
-  "version": "1.0.1",
+  "description": "Native Source Control for Hiveku site projects: inline diffs, file status badges, branches, pull requests, history, rollback, and .env.local sync under ~/.hiveku/accounts.",
+  "version": "1.1.0",
   "publisher": "hiveku",
   "license": "MIT",
   "icon": "icon.png",
@@ -178,6 +178,98 @@
         "command": "hiveku.pushEnv",
         "title": "Hiveku: Push .env.local to Hiveku",
         "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "hiveku.refreshBranches",
+        "title": "Hiveku: Refresh Branches",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "hiveku.refreshPullRequests",
+        "title": "Hiveku: Refresh Pull Requests",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "hiveku.refreshHistory",
+        "title": "Hiveku: Refresh History",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "hiveku.createPullRequest",
+        "title": "Hiveku: Create Pull Request…",
+        "icon": "$(git-pull-request-create)"
+      },
+      {
+        "command": "hiveku.branchSwitchItem",
+        "title": "Switch Branch",
+        "icon": "$(git-branch)"
+      },
+      {
+        "command": "hiveku.branchCompareItem",
+        "title": "Compare with Current Branch",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "hiveku.branchCreatePrItem",
+        "title": "Create Pull Request…",
+        "icon": "$(git-pull-request-create)"
+      },
+      {
+        "command": "hiveku.branchMergeItem",
+        "title": "Merge Branch…",
+        "icon": "$(git-merge)"
+      },
+      {
+        "command": "hiveku.branchDeleteItem",
+        "title": "Delete Branch…",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "hiveku.prMergeItem",
+        "title": "Merge Pull Request",
+        "icon": "$(git-merge)"
+      },
+      {
+        "command": "hiveku.prResolveItem",
+        "title": "Resolve Conflicts",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "hiveku.prCheckoutBranchItem",
+        "title": "Checkout Branch",
+        "icon": "$(git-branch)"
+      },
+      {
+        "command": "hiveku.prCloseItem",
+        "title": "Close Pull Request",
+        "icon": "$(x)"
+      },
+      {
+        "command": "hiveku.prReopenItem",
+        "title": "Reopen Pull Request",
+        "icon": "$(git-pull-request)"
+      },
+      {
+        "command": "hiveku.prOpenExternalItem",
+        "title": "Open in Hiveku",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "hiveku.prShowChecks",
+        "title": "Show Pull Request Checks"
+      },
+      {
+        "command": "hiveku.openVcsFileDiff",
+        "title": "Open File Diff"
+      },
+      {
+        "command": "hiveku.historyGoBackItem",
+        "title": "Go Back to This Version",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "hiveku.historyLoadMore",
+        "title": "Show Older Versions"
       }
     ],
     "viewsContainers": {
@@ -194,6 +286,21 @@
         {
           "id": "hiveku.projects",
           "name": "Projects"
+        },
+        {
+          "id": "hiveku.branches",
+          "name": "Branches",
+          "when": "hiveku.hasProject"
+        },
+        {
+          "id": "hiveku.pullRequests",
+          "name": "Pull Requests",
+          "when": "hiveku.hasProject"
+        },
+        {
+          "id": "hiveku.history",
+          "name": "History",
+          "when": "hiveku.hasProject"
         }
       ]
     },
@@ -298,7 +405,7 @@
         {
           "command": "hiveku.fileHistory",
           "group": "navigation",
-          "when": "hiveku.signedIn"
+          "when": "hiveku.hasProject && resourceScheme == file"
         }
       ],
       "view/title": [
@@ -341,6 +448,36 @@
           "command": "hiveku.restoreAccount",
           "when": "view == hiveku.projects",
           "group": "1_accounts"
+        },
+        {
+          "command": "hiveku.createBranch",
+          "when": "view == hiveku.branches",
+          "group": "navigation@0"
+        },
+        {
+          "command": "hiveku.refreshBranches",
+          "when": "view == hiveku.branches",
+          "group": "navigation@1"
+        },
+        {
+          "command": "hiveku.createPullRequest",
+          "when": "view == hiveku.pullRequests",
+          "group": "navigation@0"
+        },
+        {
+          "command": "hiveku.refreshPullRequests",
+          "when": "view == hiveku.pullRequests",
+          "group": "navigation@1"
+        },
+        {
+          "command": "hiveku.commit",
+          "when": "view == hiveku.history",
+          "group": "navigation@0"
+        },
+        {
+          "command": "hiveku.refreshHistory",
+          "when": "view == hiveku.history",
+          "group": "navigation@1"
         }
       ],
       "view/item/context": [
@@ -358,6 +495,86 @@
           "command": "hiveku.signOut",
           "when": "view == hiveku.projects && viewItem == hivekuAccount",
           "group": "1_account"
+        },
+        {
+          "command": "hiveku.branchSwitchItem",
+          "when": "view == hiveku.branches && viewItem =~ /^hivekuBranch(Default)?$/",
+          "group": "inline@0"
+        },
+        {
+          "command": "hiveku.branchCompareItem",
+          "when": "view == hiveku.branches && viewItem =~ /^hivekuBranch(Default)?$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "hiveku.branchCreatePrItem",
+          "when": "view == hiveku.branches && viewItem =~ /^hivekuBranch(Current)?$/",
+          "group": "1_actions@0"
+        },
+        {
+          "command": "hiveku.branchMergeItem",
+          "when": "view == hiveku.branches && viewItem =~ /^hivekuBranch(Current|Default)?$/",
+          "group": "1_actions@1"
+        },
+        {
+          "command": "hiveku.branchDeleteItem",
+          "when": "view == hiveku.branches && viewItem =~ /^hivekuBranch(Current)?$/",
+          "group": "2_danger@0"
+        },
+        {
+          "command": "hiveku.prMergeItem",
+          "when": "view == hiveku.pullRequests && viewItem == hivekuPrOpen",
+          "group": "inline@0"
+        },
+        {
+          "command": "hiveku.prResolveItem",
+          "when": "view == hiveku.pullRequests && viewItem == hivekuPrOpenConflicts",
+          "group": "inline@0"
+        },
+        {
+          "command": "hiveku.prReopenItem",
+          "when": "view == hiveku.pullRequests && viewItem == hivekuPrClosed",
+          "group": "inline@0"
+        },
+        {
+          "command": "hiveku.prOpenExternalItem",
+          "when": "view == hiveku.pullRequests && viewItem =~ /^hivekuPr/",
+          "group": "inline@1"
+        },
+        {
+          "command": "hiveku.prResolveItem",
+          "when": "view == hiveku.pullRequests && viewItem == hivekuPrOpenConflicts",
+          "group": "1_actions@0"
+        },
+        {
+          "command": "hiveku.prMergeItem",
+          "when": "view == hiveku.pullRequests && viewItem =~ /^hivekuPrOpen/",
+          "group": "1_actions@1"
+        },
+        {
+          "command": "hiveku.prCheckoutBranchItem",
+          "when": "view == hiveku.pullRequests && viewItem =~ /^hivekuPrOpen/",
+          "group": "1_actions@2"
+        },
+        {
+          "command": "hiveku.prCloseItem",
+          "when": "view == hiveku.pullRequests && viewItem =~ /^hivekuPrOpen/",
+          "group": "2_manage@0"
+        },
+        {
+          "command": "hiveku.prReopenItem",
+          "when": "view == hiveku.pullRequests && viewItem == hivekuPrClosed",
+          "group": "1_actions@0"
+        },
+        {
+          "command": "hiveku.prOpenExternalItem",
+          "when": "view == hiveku.pullRequests && viewItem =~ /^hivekuPr/",
+          "group": "3_external@0"
+        },
+        {
+          "command": "hiveku.historyGoBackItem",
+          "when": "view == hiveku.history && viewItem == hivekuVersionRestorable",
+          "group": "inline@0"
         }
       ],
       "commandPalette": [
@@ -379,6 +596,66 @@
         },
         {
           "command": "hiveku.restoreFileVersion",
+          "when": "false"
+        },
+        {
+          "command": "hiveku.branchSwitchItem",
+          "when": "false"
+        },
+        {
+          "command": "hiveku.branchCompareItem",
+          "when": "false"
+        },
+        {
+          "command": "hiveku.branchCreatePrItem",
+          "when": "false"
+        },
+        {
+          "command": "hiveku.branchMergeItem",
+          "when": "false"
+        },
+        {
+          "command": "hiveku.branchDeleteItem",
+          "when": "false"
+        },
+        {
+          "command": "hiveku.prMergeItem",
+          "when": "false"
+        },
+        {
+          "command": "hiveku.prResolveItem",
+          "when": "false"
+        },
+        {
+          "command": "hiveku.prCheckoutBranchItem",
+          "when": "false"
+        },
+        {
+          "command": "hiveku.prCloseItem",
+          "when": "false"
+        },
+        {
+          "command": "hiveku.prReopenItem",
+          "when": "false"
+        },
+        {
+          "command": "hiveku.prOpenExternalItem",
+          "when": "false"
+        },
+        {
+          "command": "hiveku.prShowChecks",
+          "when": "false"
+        },
+        {
+          "command": "hiveku.openVcsFileDiff",
+          "when": "false"
+        },
+        {
+          "command": "hiveku.historyGoBackItem",
+          "when": "false"
+        },
+        {
+          "command": "hiveku.historyLoadMore",
           "when": "false"
         }
       ]

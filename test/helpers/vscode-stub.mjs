@@ -13,9 +13,24 @@ export const config = new Map();
 
 class EventEmitter {
   constructor() { this.listeners = []; this.fired = []; }
-  get event() { return (fn) => { this.listeners.push(fn); return { dispose() {} }; }; }
-  fire(value) { this.fired.push(value); for (const fn of this.listeners) fn(value); }
-  dispose() {}
+  get event() {
+    return (fn) => {
+      this.listeners.push(fn);
+      return {
+        dispose: () => {
+          const i = this.listeners.indexOf(fn);
+          if (i !== -1) this.listeners.splice(i, 1);
+        },
+      };
+    };
+  }
+  fire(value) { this.fired.push(value); for (const fn of [...this.listeners]) fn(value); }
+  dispose() { this.listeners.length = 0; }
+}
+
+const closeTextDocumentEmitter = new EventEmitter();
+export function emitCloseTextDocument(uri) {
+  closeTextDocumentEmitter.fire({ uri });
 }
 
 class Uri {
@@ -53,14 +68,23 @@ class FileSystemError extends Error {
 class TreeItem {
   constructor(label, collapsibleState) { this.label = label; this.collapsibleState = collapsibleState; }
 }
-class ThemeIcon { constructor(id) { this.id = id; } }
+class ThemeColor { constructor(id) { this.id = id; } }
+class ThemeIcon { constructor(id, color) { this.id = id; if (color !== undefined) this.color = color; } }
+class FileDecoration {
+  constructor(badge, tooltip, color) {
+    this.badge = badge;
+    this.tooltip = tooltip;
+    this.color = color;
+    this.propagate = undefined;
+  }
+}
 class Disposable { constructor(fn) { this.fn = fn; } dispose() { this.fn?.(); } }
 class RelativePattern { constructor(base, pattern) { this.base = base; this.pattern = pattern; } }
 
 /** A Source Control the tests can read: the input box, the count and the Changes list. */
 function createSourceControl(id, label, rootUri) {
   return {
-    id, label, rootUri, count: 0, acceptInputCommand: undefined,
+    id, label, rootUri, count: 0, acceptInputCommand: undefined, quickDiffProvider: undefined,
     inputBox: { value: '', placeholder: '' },
     createResourceGroup: (gid, glabel) => ({ id: gid, label: glabel, resourceStates: [], dispose() {} }),
     dispose() {},
@@ -74,7 +98,9 @@ export const vscodeStub = {
   Uri,
   FileSystemError,
   TreeItem,
+  ThemeColor,
   ThemeIcon,
+  FileDecoration,
   Disposable,
   RelativePattern,
   scm: { createSourceControl },
@@ -98,6 +124,8 @@ export const vscodeStub = {
     // Runs the task at once with a progress that reports nowhere.
     withProgress: (_opts, task) => task({ report() {} }, { isCancellationRequested: false, onCancellationRequested() { return { dispose() {} }; } }),
     showTextDocument: (...a) => { calls.shown.push(a); return thenable(undefined); },
+    registerFileDecorationProvider: () => ({ dispose() {} }),
+    createTreeView: (id, opts) => ({ id, options: opts, description: undefined, dispose() {} }),
     // A webview panel a test can talk to: `handler` is what the extension
     // registered with onDidReceiveMessage, `posted` what it sent the webview.
     createWebviewPanel: (viewType, title) => {
@@ -125,6 +153,7 @@ export const vscodeStub = {
   workspace: {
     getConfiguration: () => ({ get: (k, d) => (config.has(k) ? config.get(k) : d) }),
     openTextDocument: (uri) => { calls.opened.push(uri); return thenable({ uri }); },
+    onDidCloseTextDocument: closeTextDocumentEmitter.event,
     createFileSystemWatcher: () => ({ onDidCreate() {}, onDidChange() {}, onDidDelete() {}, dispose() {} }),
     // Moving to the OS trash is recorded; the file then leaves the folder.
     fs: {

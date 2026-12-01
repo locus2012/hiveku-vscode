@@ -112,7 +112,7 @@ test("only the key Connect Hiveku handed over counts as Connect's, and only for 
   const store = new AccountStore(ctx);
   const keyA = madeUpKey();
   const keyB = madeUpKey();
-  await store.addAccounts([{ accountId: A, label: 'Northwind', key: keyA, via: 'connect' }, { accountId: B, label: 'Acme', key: keyB }], 'sam@example.com', []);
+  await store.addAccounts([{ accountId: A, label: 'Northwind', key: keyA, via: 'connect' }, { accountId: B, label: 'Acme', key: keyB }], 'sam@example.com');
   assert.equal(store.keyCameFromConnect(A, keyA), true);
   assert.equal(store.keyCameFromConnect(A, ` ${keyA}\n`), true, 'as stored, trimmed');
   assert.equal(store.keyCameFromConnect(A, madeUpKey()), false, 'another key');
@@ -138,7 +138,7 @@ test("a key pasted with \"Sign in with a key\" never counts as Connect's, even o
   assert.equal(store.keyCameFromConnect(A, pastedFirst), false);
 
   const fromConnect = madeUpKey();
-  await store.addAccounts([{ accountId: A, label: 'Northwind', key: fromConnect, via: 'connect' }], 'sam@example.com', []);
+  await store.addAccounts([{ accountId: A, label: 'Northwind', key: fromConnect, via: 'connect' }], 'sam@example.com');
   assert.equal(store.keyCameFromConnect(A, fromConnect), true);
 
   const pastedLater = madeUpKey();
@@ -152,7 +152,7 @@ test('the store keeps a hash of a Connect key, never the key, and forgets it wit
   const store = new AccountStore(ctx);
   const keyA = madeUpKey();
   const keyB = madeUpKey();
-  await store.addAccounts([{ accountId: A, label: 'Northwind', key: keyA, via: 'connect' }, { accountId: B, label: 'Acme', key: keyB, via: 'connect' }], 'sam@example.com', []);
+  await store.addAccounts([{ accountId: A, label: 'Northwind', key: keyA, via: 'connect' }, { accountId: B, label: 'Acme', key: keyB, via: 'connect' }], 'sam@example.com');
   const everything = JSON.stringify(ctx.globalState.get('hiveku.accounts.connectKeys', {}));
   for (const key of [keyA, keyB]) {
     assert.equal(everything.includes(key), false);

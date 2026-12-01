@@ -75,8 +75,6 @@ export interface ProjectLink {
   last_pull_at?: string;
   last_commit_id?: string;
   last_tree_etag?: string | null;
-  preview_session_id?: string;
-  preview_session_branch?: string;
 }
 
 export interface ManifestEntry {
@@ -218,6 +216,27 @@ export function isCdnServableAssetPath(filePath: string): boolean {
 }
 
 /**
+ * Exact mirror of `ASSET_EXTENSIONS` in `hiveku_builder`'s `files-snapshot-core.ts`.
+ * When `hiveku.includeAssetsOnDownload` is `false`, the server omits files with
+ * these extensions at any path from the snapshot tarball — so `Pull Latest` on
+ * `main` preserves them locally instead of trashing them, while trashing deleted
+ * source/text files anywhere (`app/`, `components/`, `lib/`, `public/data/*.json`, etc.).
+ */
+export const SNAPSHOT_ASSET_EXTENSIONS: ReadonlySet<string> = new Set([
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg', 'ico', 'bmp', 'tiff',
+  'mp4', 'webm', 'mov', 'mp3', 'wav', 'ogg', 'flac',
+  'woff', 'woff2', 'ttf', 'otf', 'eot',
+  'pdf', 'zip', 'tar', 'gz', 'b64',
+]);
+
+export function isSnapshotAssetPath(filePath: string): boolean {
+  const base = path.posix.basename(filePath.replace(/\\/g, '/'));
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0 || dot === base.length - 1) return false;
+  return SNAPSHOT_ASSET_EXTENSIONS.has(base.slice(dot + 1).toLowerCase());
+}
+
+/**
  * Make the working tree match a branch tree: write every safe tree file and
  * delete tracked local files not in the tree. Never writes outside `root`,
  * never follows symlinks, and never touches ignored/local-only files.
@@ -267,7 +286,12 @@ export async function writeBaseManifest(root: string, entries: ManifestEntry[]):
   const target = path.join(root, BASE_MANIFEST);
   const tmp = `${target}.${crypto.randomUUID()}.tmp`;
   await fs.writeFile(tmp, JSON.stringify({ captured_at: new Date().toISOString(), files: entries }, null, 2), 'utf8');
-  await fs.rename(tmp, target);
+  try {
+    await fs.rename(tmp, target);
+  } catch (err) {
+    await fs.unlink(tmp).catch(() => undefined);
+    throw err;
+  }
 }
 
 export async function readBaseManifest(root: string): Promise<ManifestEntry[] | undefined> {

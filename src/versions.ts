@@ -531,6 +531,9 @@ export function sourceLabel(source: unknown): string | undefined {
 /** A history entry as the builder now sends it (older servers omit the new fields). */
 export interface VersionEntry extends api.CommitSummary {
   source?: string | null;
+  saved_by?: string | null;
+  changes?: { added: number; modified: number; removed: number; sample?: string[] } | null;
+  files_count?: number | null;
   live_on?: string[];
   rolled_back_to?: { id: string; name: string | null } | null;
   /** false: this version's files cannot be read back (a checkpoint-era version with no manifest); never offered. */
@@ -575,7 +578,7 @@ export function goBackTargets(entries: VersionEntry[], branch: string, head: str
 
 /** Picker row for a version: `name · who · when`, never a checkpoint hash. */
 export function versionPickItem(entry: VersionEntry): { label: string; description: string; detail?: string } {
-  const who = sourceLabel(entry.source);
+  const who = entry.saved_by?.trim() || sourceLabel(entry.source);
   const when = entry.created_at ? new Date(entry.created_at).toLocaleString() : '';
   const live = Array.isArray(entry.live_on) && entry.live_on.length > 0 ? `Live on ${entry.live_on.join(', ')}` : undefined;
   return {

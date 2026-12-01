@@ -219,7 +219,6 @@ export class AccountStore {
   async addAccounts(
     incoming: Array<{ accountId: string; label: string; key: string; via?: KeyVia }>,
     connectedAs?: string,
-    departments?: string[],
     onProgress?: (done: number, total: number) => void,
   ): Promise<string[]> {
     const existing = this.list();

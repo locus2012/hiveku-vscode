@@ -309,8 +309,10 @@ NOT included (${notes.length}, listed in the file as comments with the reason): 
   let exists = false;
   try {
     const st = await fs.lstat(target);
-    if (st.isSymbolicLink()) {
-      vscode.window.showErrorMessage(`Refusing to overwrite symlink ${ENV_FILE}. Remove the symlink first.`);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      vscode.window.showErrorMessage(
+        `Refusing to overwrite ${ENV_FILE}: must be a regular file, not a symlink or directory. Remove it first.`,
+      );
       return;
     }
     exists = true;
@@ -341,7 +343,7 @@ export async function pushEnv(scm: HivekuScm, clientFor: ClientFor): Promise<voi
   try {
     const st = await fs.lstat(target);
     if (st.isSymbolicLink() || !st.isFile()) {
-      vscode.window.showErrorMessage(`Refusing to read ${ENV_FILE}: must be a regular file, not a symlink.`);
+      vscode.window.showErrorMessage(`Refusing to read ${ENV_FILE}: must be a regular file, not a symlink or directory.`);
       return;
     }
     text = await fs.readFile(target, 'utf8');

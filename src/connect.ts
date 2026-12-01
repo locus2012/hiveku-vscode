@@ -106,7 +106,7 @@ export class ConnectFlow {
       const newIds = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: 'Storing Hiveku account keys…' },
         (progress) =>
-          this.accounts.addAccounts(incoming, data.connected_as, undefined, (done, total) =>
+          this.accounts.addAccounts(incoming, data.connected_as, (done, total) =>
             progress.report({ message: `${done} of ${total}` }),
           ),
       );
