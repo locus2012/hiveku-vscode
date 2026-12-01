@@ -2,7 +2,7 @@
   "name": "hiveku-vscode",
   "displayName": "Hiveku",
   "description": "Native Source Control for Hiveku site projects: clone into ~/.hiveku/accounts, diff, commit versions, push, pull, branch, merge, review pull requests, inspect history, and sync .env.local.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publisher": "hiveku",
   "license": "MIT",
   "icon": "icon.png",
@@ -18,8 +18,16 @@
     "vscode": "^1.85.0"
   },
   "categories": [
-    "SCM Providers",
-    "Other"
+    "SCM Providers"
+  ],
+  "keywords": [
+    "hiveku",
+    "source control",
+    "scm",
+    "version control",
+    "git",
+    "branches",
+    "pull requests"
   ],
   "main": "./out/extension.js",
   "activationEvents": [
@@ -104,8 +112,7 @@
       },
       {
         "command": "hiveku.discardFile",
-        "title": "Discard Changes",
-        "category": "Hiveku",
+        "title": "Hiveku: Discard Changes",
         "icon": "$(discard)"
       },
       {
@@ -143,10 +150,6 @@
         "command": "hiveku.pullRequests",
         "title": "Hiveku: Pull Requests…",
         "icon": "$(git-pull-request)"
-      },
-      {
-        "command": "hiveku.stash",
-        "title": "Hiveku: Move Pending Changes to a Branch…"
       },
       {
         "command": "hiveku.prune",
@@ -254,11 +257,6 @@
           "when": "scmProvider == hiveku"
         },
         {
-          "command": "hiveku.stash",
-          "group": "2_branches",
-          "when": "scmProvider == hiveku"
-        },
-        {
           "command": "hiveku.deleteBranch",
           "group": "2_branches",
           "when": "scmProvider == hiveku"
@@ -299,7 +297,8 @@
       "editor/title/context": [
         {
           "command": "hiveku.fileHistory",
-          "group": "navigation"
+          "group": "navigation",
+          "when": "hiveku.signedIn"
         }
       ],
       "view/title": [
@@ -391,7 +390,7 @@
           "type": "string",
           "scope": "machine",
           "default": "https://core.hiveku.com",
-          "description": "Hiveku MCP endpoint base URL (machine-scoped so untrusted workspace settings cannot redirect your API key)."
+          "description": "Hiveku API base URL (machine-scoped so untrusted workspace settings cannot redirect your API key)."
         },
         "hiveku.appUrl": {
           "type": "string",
@@ -425,11 +424,10 @@
     "test": "npm run compile && npm run check:vcs-helpers && node --test \"test/*.test.mjs\""
   },
   "dependencies": {
-    "tar": "^7.4.3"
+    "tar": "^7.5.24"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",
-    "@types/tar": "^6.1.13",
     "@types/vscode": "^1.85.0",
     "typescript": "^5.4.0"
   }

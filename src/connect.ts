@@ -85,6 +85,7 @@ export class ConnectFlow {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'User-Agent': hivekuUserAgent() },
             body: JSON.stringify({ code }),
+            signal: AbortSignal.timeout(30_000),
           });
           if (!res.ok) {
             const text = await res.text().catch(() => '');

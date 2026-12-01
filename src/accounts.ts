@@ -85,7 +85,7 @@ export class AccountStore {
     const cached = this.clientCache.get(cacheKey);
     if (cached) return cached;
     const key = await this.getKey(accountId);
-    if (!key) throw new Error(`No stored key for account ${accountId}. Run "Hiveku: Sign In".`);
+    if (!key) throw new Error(`No stored key for account ${accountId}. Run "Hiveku: Connect Hiveku".`);
     const client = new HivekuMcpClient({
       baseUrl,
       apiKey: key,
@@ -149,6 +149,7 @@ export class AccountStore {
     const records = this.list().filter((r) => r.accountId !== accountId);
     records.push({ accountId, label: String(name) });
     await this.setIndex(records);
+    await this.removeFromArchived([accountId]);
     return { accountId, label: String(name) };
   }
 
@@ -164,9 +165,19 @@ export class AccountStore {
     const record: AccountRecord = { accountId, label, ...(connectedAs ? { connectedAs } : {}) };
     records.push(record);
     await this.setIndex(records);
+    await this.removeFromArchived([accountId]);
     // After the key is stored: the hash names that key alone, so a failure before here leaves nothing that matches.
     if (via === 'connect') await this.noteConnectKeys([{ accountId, key }]);
     return record;
+  }
+
+  private async removeFromArchived(accountIds: string[]): Promise<void> {
+    const drop = new Set(accountIds);
+    const archived = this.listArchived();
+    const filtered = archived.filter((r) => !drop.has(r.accountId));
+    if (filtered.length !== archived.length) {
+      await this.ctx.globalState.update(ARCHIVED_KEY, filtered);
+    }
   }
 
   /**
@@ -238,12 +249,7 @@ export class AccountStore {
       });
     }
     await this.setIndex([...byId.values()]);
-
-    if (departments) {
-      const map = this.ctx.globalState.get<Record<string, string[]>>(DEPARTMENTS_KEY, {});
-      for (const a of incoming) map[a.accountId] = departments;
-      await this.ctx.globalState.update(DEPARTMENTS_KEY, map);
-    }
+    await this.removeFromArchived(incoming.map((a) => a.accountId));
 
     // Distinct keychain keys, so a bounded burst is safe. Promise.all fails
     // fast, but the index is already committed, so a failure leaves keyless
@@ -335,43 +341,6 @@ export class AccountStore {
     const map = this.ctx.globalState.get<Record<string, string>>(FOLDERS_KEY, {});
     map[accountId] = folder;
     await this.ctx.globalState.update(FOLDERS_KEY, map);
-  }
-
-  /** Set many account folders with a SINGLE map write. */
-  async setFolders(entries: Array<{ accountId: string; folder: string }>): Promise<void> {
-    if (entries.length === 0) return;
-    const map = this.ctx.globalState.get<Record<string, string>>(FOLDERS_KEY, {});
-    for (const e of entries) map[e.accountId] = e.folder;
-    await this.ctx.globalState.update(FOLDERS_KEY, map);
-  }
-
-  // ── Per-account selected departments (from the Connect flow) ──────────────
-  getDepartments(accountId: string): string[] {
-    const map = this.ctx.globalState.get<Record<string, string[]>>(DEPARTMENTS_KEY, {});
-    return map[accountId] ?? [];
-  }
-  async setDepartments(accountId: string, departments: string[]): Promise<void> {
-    const map = this.ctx.globalState.get<Record<string, string[]>>(DEPARTMENTS_KEY, {});
-    map[accountId] = departments;
-    await this.ctx.globalState.update(DEPARTMENTS_KEY, map);
-  }
-
-  /** Set one role across many accounts with a SINGLE map write. */
-  async setRoles(accountIds: string[], role: string): Promise<void> {
-    const map = this.ctx.globalState.get<Record<string, string>>(ROLES_KEY, {});
-    for (const id of accountIds) map[id] = role;
-    await this.ctx.globalState.update(ROLES_KEY, map);
-  }
-
-  // ── Per-account role (how this user runs the account here) ────────────────
-  getRole(accountId: string): string | undefined {
-    const map = this.ctx.globalState.get<Record<string, string>>(ROLES_KEY, {});
-    return map[accountId];
-  }
-  async setRole(accountId: string, role: string): Promise<void> {
-    const map = this.ctx.globalState.get<Record<string, string>>(ROLES_KEY, {});
-    map[accountId] = role;
-    await this.ctx.globalState.update(ROLES_KEY, map);
   }
 
   /** Pick an account interactively; auto-selects when only one exists. */

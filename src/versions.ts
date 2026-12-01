@@ -412,7 +412,7 @@ function tooLargeOr(err: unknown, onMain: boolean): unknown {
   const what = onMain ? 'Your site' : 'This branch';
   return new SiteTooLargeError(
     `${what} is too big to download in one go${mb}, and this Hiveku server cannot send it in parts yet. ` +
-      'Nothing was changed. Reload the window, or use Reconnect Hiveku when it is offered, then try again.',
+      'Nothing was changed. Reload the window, then try again.',
     bytes,
   );
 }
@@ -637,7 +637,7 @@ export function rollbackErrorMessage(err: unknown): string {
     case 'commit_not_found':
       return "That version wasn't found. Nothing was changed.";
     case 'content_unavailable':
-      return "That version's files can't be read any more. Nothing was changed. Project history in the Hiveku dashboard can restore it from its saved copy.";
+      return "That version's files can't be read any more. Nothing was changed. Project history in Hiveku can restore it from its saved copy.";
     case 'rollback_incomplete':
       return 'Some files went back but not all of them. Run Go Back again to finish.';
     case 'branch_tree_unavailable':
@@ -656,32 +656,11 @@ export function rollbackErrorMessage(err: unknown): string {
 }
 
 /**
- * After "Go back and update live site": what to say about the deploy. Only a
- * deploy that reports shipping the version the rollback made (deploy_site's
- * vcs_commit_id) is "updating"; otherwise its own note is relayed (a pin that
- * failed says the publish is not linked to a version), or a plain caution (a
- * GitHub-connected project ships the GitHub tree, not Your site).
- */
-export function liveUpdateSentence(
-  res: { note?: string; vcs_commit_id?: string | null },
-  expectedVersionId: string | null | undefined,
-): string {
-  if (expectedVersionId && res.vcs_commit_id === expectedVersionId) return 'The live site is updating.';
-  const note = typeof res.note === 'string' ? res.note.trim() : '';
-  if (note) return note;
-  return 'A deploy started, but Hiveku did not confirm it ships the version you went back to. Check the live site once it finishes.';
-}
-
-/**
  * The line after a push that was not saved as a version (Escape, "never", or
- * a save that failed). Only promises that hold today: saving by hand, and on
- * Your site the version a production publish saves first (deploy pin).
+ * a save that failed).
  */
-export function notVersionedYetSentence(branch: string | undefined): string {
-  const onMain = !('branch' in api.branchArg(branch));
-  return onMain
-    ? 'Save one any time with Hiveku: Save a Version; publishing Your site to production also saves it first.'
-    : 'Save one any time with Hiveku: Save a Version.';
+export function notVersionedYetSentence(_branch?: string): string {
+  return 'Save one any time with Hiveku: Save a Version.';
 }
 
 /**
@@ -704,24 +683,6 @@ export function nothingToSaveMessage(why: NothingToSend): string {
     default:
       return 'Nothing to save: this folder matches Hiveku.';
   }
-}
-
-/** The tree a deploy of `tier` ships: main for production and unbound tiers, else the bound branch; null when unknown. */
-export function treeThatShips(
-  tier: 'development' | 'staging' | 'production',
-  bindings: api.EnvBindings | null | undefined,
-): string | null {
-  if (tier === 'production') return 'main';
-  const b = bindings?.[tier];
-  if (!b) return null;
-  return b.bound && b.branch && b.branch !== 'main' ? b.branch : 'main';
-}
-
-/** What to tell a person about the version a deploy shipped (deploy_site's version fields). */
-export function deployVersionSentence(res: { note?: string; promoted_commit_id?: string | null; vcs_commit_id?: string | null }): string {
-  if (res.note && res.note.trim()) return '';
-  if (res.promoted_commit_id) return 'Your latest changes were saved as a version before publishing.';
-  return '';
 }
 
 // ── Push, then version ────────────────────────────────────────────────────────

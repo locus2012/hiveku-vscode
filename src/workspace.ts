@@ -12,11 +12,11 @@ export const PROJECT_FILE = path.join('.hiveku', 'project.json');
 const MAX_LINK_BYTES = 256 * 1024;
 
 /**
- * Segment names (lowercased) we never sync to Hiveku: build output, VCS
- * internals, and computer-local tool/credential files. Skipping them here
- * means a push never sends keys/secrets and Hiveku Desktop's local folders
- * (`.hiveku`, `.claude`, `.codex`, `.grok`, `.mcp.json`) never pollute VS Code
- * Source Control.
+ * Segment names (lowercased) we never sync to Hiveku at any depth: VCS
+ * internals, dependency/cache dirs, and computer-local tool/credential files.
+ * Skipping them here means a push never sends keys/secrets and Hiveku Desktop's
+ * local folders (`.hiveku`, `.claude`, `.codex`, `.grok`, `.mcp.json`) never
+ * pollute VS Code Source Control.
  */
 export const IGNORE_DIRS = new Set([
   'node_modules',
@@ -24,9 +24,6 @@ export const IGNORE_DIRS = new Set([
   '.next',
   '.turbo',
   '.cache',
-  'dist',
-  'build',
-  'out',
   '.expo',
   '.vercel',
   '.fly',
@@ -45,14 +42,16 @@ export const IGNORE_DIRS = new Set([
   '.envrc',
   '.dev.vars',
   '.dev.vars.local',
-  'hiveku-data',
 ]);
+
+/** Build/output/data directories ignored ONLY at the project root so nested routes like `src/app/build/page.tsx` stay visible. */
+export const ROOT_ONLY_IGNORE_DIRS = new Set(['dist', 'build', 'out', 'hiveku-data']);
 
 /** Safe template/doc/type filenames that start with `.env` but never hold runtime secrets. */
 const SAFE_ENV_SUFFIXES = ['.example', '.sample', '.template', '.md', '.d.ts'];
 
 /** Root-only computer-local files written by Hiveku Desktop / coding agents (lowercased). */
-const ROOT_LOCAL_FILES = new Set(['agents.md']);
+const ROOT_LOCAL_FILES = new Set(['agents.md', 'claude.md', 'claude.local.md']);
 const GEMINI_SKILL_PATH = 'skills/system/run-workflow/skill.md';
 
 function isEnvSecretSegment(lower: string): boolean {
@@ -99,6 +98,8 @@ export function isIgnoredPath(rel: string): boolean {
   const clean = rel.replace(/\\/g, '/').replace(/^\/+/, '');
   if (!clean) return false;
   const segments = clean.split('/').filter(Boolean);
+  if (segments.length === 0) return false;
+  if (ROOT_ONLY_IGNORE_DIRS.has(segments[0].toLowerCase())) return true;
   if (segments.some((segment) => isIgnoredSegment(segment))) return true;
   const lowerRel = segments.map((s) => s.toLowerCase()).join('/');
   if (segments.length === 1 && ROOT_LOCAL_FILES.has(lowerRel)) return true;
@@ -189,7 +190,7 @@ export interface CommitFile {
 export async function readFileForCommit(root: string, rel: string): Promise<CommitFile> {
   const data = await fs.readFile(path.join(root, rel));
   const asUtf8 = data.toString('utf8');
-  if (asUtf8.includes('\uFFFD')) {
+  if (data.includes(0) || asUtf8.includes('\uFFFD')) {
     return { path: rel, content: data.toString('base64'), encoding: 'base64' };
   }
   return { path: rel, content: asUtf8, encoding: 'utf-8' };
@@ -199,7 +200,7 @@ const BINARY_SENTINEL = '__BINARY_BASE64__';
 
 export function storedHashOf(buf: Buffer): { encoding: 'utf-8' | 'base64'; hash: string } {
   const asUtf8 = buf.toString('utf8');
-  if (asUtf8.includes('\uFFFD')) {
+  if (buf.includes(0) || asUtf8.includes('\uFFFD')) {
     return { encoding: 'base64', hash: sha256(`${BINARY_SENTINEL}${buf.toString('base64')}`) };
   }
   return { encoding: 'utf-8', hash: sha256(asUtf8) };

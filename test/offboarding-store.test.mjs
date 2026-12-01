@@ -67,9 +67,8 @@ test("forgetting a removed account takes its key, its rows and its maps, and not
   await store.addAccount(B, 'Acme', keyB);
   await store.setFolder(A, '/made/up/northwind');
   await store.setFolder(B, '/made/up/acme');
-  await store.setDepartments(A, ['seo']);
-  await store.setRole(A, 'owner');
-  await store.setRole(B, 'owner');
+  await ctx.globalState.update('hiveku.accounts.departments', { [A]: ['seo'], [B]: ['sales'] });
+  await ctx.globalState.update('hiveku.accounts.roles', { [A]: 'owner', [B]: 'owner' });
   await store.archive(A);
   assert.deepEqual(store.allRecords().map((r) => r.accountId).sort(), [A, B].sort());
 
@@ -78,13 +77,24 @@ test("forgetting a removed account takes its key, its rows and its maps, and not
   assert.equal(store.allRecords().some((r) => r.accountId === A), false);
   assert.equal(store.listArchived().some((r) => r.accountId === A), false);
   assert.equal(store.getFolder(A), undefined);
-  assert.deepEqual(store.getDepartments(A), []);
-  assert.equal(store.getRole(A), undefined);
+  assert.equal(ctx.globalState.get('hiveku.accounts.departments', {})[A], undefined);
+  assert.equal(ctx.globalState.get('hiveku.accounts.roles', {})[A], undefined);
   // The other account is untouched.
   assert.equal(await store.getKey(B), keyB);
   assert.deepEqual(store.list().map((r) => r.accountId), [B]);
   assert.equal(store.getFolder(B), '/made/up/acme');
-  assert.equal(store.getRole(B), 'owner');
+  assert.equal(ctx.globalState.get('hiveku.accounts.roles', {})[B], 'owner');
+});
+
+test('reconnecting an archived account removes it from the archived list (L3)', async () => {
+  const ctx = fakeContext();
+  const store = new AccountStore(ctx);
+  await store.addAccount(A, 'Northwind', madeUpKey());
+  await store.archive(A);
+  assert.equal(store.listArchived().length, 1);
+  await store.addAccount(A, 'Northwind', madeUpKey());
+  assert.equal(store.list().length, 1);
+  assert.equal(store.listArchived().length, 0);
 });
 
 /* ── which keys Connect Hiveku handed over (O8a review) ─────────────────── */

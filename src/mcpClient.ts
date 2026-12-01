@@ -11,7 +11,7 @@
 
 import { promisify } from 'util';
 import { gzip } from 'zlib';
-import { hivekuUserAgent } from './hivekuUserAgent';
+import { extensionVersion, hivekuUserAgent } from './hivekuUserAgent';
 
 const PROTOCOL_VERSION = '2024-11-05';
 
@@ -279,45 +279,19 @@ const DEFAULT_TOOL_TIMEOUT_MS = EDGE_TIMEOUT_CEILING_MS;
 const SLOW_TOOL_TIMEOUT_MS = new Map<string, number>(Object.entries({
   // Matches maxDuration = 180 on the files-snapshot route.
   project_files_snapshot: 180_000,
-  // The stash route is maxDuration = 180 and its apply path verifies branch
-  // content against S3 before committing. At the 60s default a slow apply
-  // aborts CLIENT-side while the server keeps going and rewrites main — the
-  // operator would be told it failed after it succeeded.
-  project_vcs_stash: 300_000,
-  // Strict PR merge reads both trees and commits; same reasoning, smaller job.
+  // Strict PR merge reads both trees and commits.
   project_vcs_pr_merge: 180_000,
   project_vcs_merge: 180_000,
-  // A board render drives a headless browser: ~5-15s warm, and the route is
-  // maxDuration = 180. At the 60s default the extension would abort a capture
-  // that is still running and will still be billed, and report a failure for a
-  // render that then succeeds.
-  hiveboard_render: 180_000,
-  // Even with wait_for_ready: false the route stops the machine, waits for
-  // stopped, starts (or destroy+recreates), and runs the post-start sync
-  // before responding - routinely past 60s. The MCP proxy budgets this exact
-  // call 240s; at the 60s default the client aborts a rebuild that is still
-  // running and a retry lands 409 preview_lifecycle_busy.
-  preview_force_recompile: 240_000,
   // The server mapping budgets this exact call 290s (up to 500 files through
-  // saveProjectFile plus the checkpoint and preview fan-out). At the 60s
-  // default the extension aborted a batch the server went on to finish, then
-  // re-sent it on retry. Since 2026-09-04 the route itself stops applying
+  // saveProjectFile plus the checkpoint fan-out). The route stops applying
   // files at 85s and answers partial:true + remaining_paths (scm.ts continues
-  // from them), so this ceiling is only ever reached by the pre-loop work.
+  // from them).
   project_files_bulk_save: 290_000,
   // A full branch tree read out of S3/Postgres; maxDuration = 180 on the route.
   project_vcs_checkout: 180_000,
   // Rollback reads the target's files and writes a new version; the route is
-  // maxDuration = 300. Like every entry here it is still capped at
-  // EDGE_TIMEOUT_CEILING_MS (the edge closes the connection first), so a slow
-  // apply can time out here while the server finishes it: versionFlows.ts
-  // treats that as "not known", asks the dry run again, and never says
-  // "nothing was changed" for it.
+  // maxDuration = 300, still capped at EDGE_TIMEOUT_CEILING_MS.
   project_vcs_rollback: 300_000,
-  // Spawns an isolated Fly app and syncs the branch tree into it before
-  // answering; route maxDuration = 180. Aborting client-side leaves the app
-  // running with no previewSessionId to poll or tear down.
-  project_vcs_branch_preview: 180_000,
 }));
 
 /** The budget for one tool call: its declared override, or the default, capped at the edge. */
@@ -632,7 +606,7 @@ export class HivekuMcpClient {
         await this.request('initialize', {
           protocolVersion: PROTOCOL_VERSION,
           capabilities: {},
-          clientInfo: { name: 'hiveku-vscode', version: '0.1.0' },
+          clientInfo: { name: 'hiveku-vscode', version: extensionVersion() },
         });
         await this.request('notifications/initialized', {}).catch(() => undefined);
         this.initialized = true;

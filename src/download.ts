@@ -14,7 +14,30 @@ import * as tar from 'tar';
 import { edgeRefusalMessage, hivekuUserAgent } from './hivekuUserAgent';
 import { isIgnoredPath } from './workspace';
 
-export async function downloadAndExtract(downloadUrl: string, destRoot: string): Promise<void> {
+async function assertNotSymlinkIfPresent(target: string): Promise<void> {
+  try {
+    const st = await fs.lstat(target);
+    if (st.isSymbolicLink()) {
+      throw new Error(`Refusing to extract into symlink: ${target}`);
+    }
+    if (!st.isDirectory()) {
+      throw new Error(`Destination is not a directory: ${target}`);
+    }
+  } catch (err) {
+    const errCode = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code: unknown }).code) : '';
+    if (errCode !== 'ENOENT') throw err;
+  }
+}
+
+/**
+ * Download and extract a snapshot tarball into `destRoot`.
+ * Returns the set of normalized project-relative file paths extracted from the archive.
+ */
+export async function downloadAndExtract(downloadUrl: string, destRoot: string): Promise<Set<string>> {
+  const parentDir = path.dirname(path.resolve(destRoot));
+  await assertNotSymlinkIfPresent(parentDir);
+  await assertNotSymlinkIfPresent(destRoot);
+
   const res = await fetch(downloadUrl, { headers: { 'User-Agent': hivekuUserAgent() } });
   const refusal = edgeRefusalMessage(res);
   if (refusal) {
@@ -64,17 +87,26 @@ export async function downloadAndExtract(downloadUrl: string, destRoot: string):
     await pipeline(Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0]), createWriteStream(tarPath));
 
     await fs.mkdir(destRoot, { recursive: true });
+    await assertNotSymlinkIfPresent(destRoot);
+    const extracted = new Set<string>();
     await tar.x({
       file: tarPath,
       cwd: destRoot,
       filter: (entryPath, entry) => {
         const kind = (entry as { type?: string }).type;
         if (kind === 'SymbolicLink' || kind === 'Link') return false;
-        const clean = entryPath.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/^\/+/, '');
+        const normalized = entryPath.replace(/\\/g, '/');
+        if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) return false;
+        const clean = normalized.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
         if (!clean || clean.split('/').some((seg) => seg === '..')) return false;
-        return !isIgnoredPath(clean);
+        if (isIgnoredPath(clean)) return false;
+        if (kind === 'File' || kind === 'OldFile' || kind === 'ContiguousFile') {
+          extracted.add(clean);
+        }
+        return true;
       },
     });
+    return extracted;
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
   }

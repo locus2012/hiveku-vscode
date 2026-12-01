@@ -22,7 +22,7 @@ import * as vscode from 'vscode';
 import * as api from './hivekuApi';
 import type { HivekuMcpClient } from './mcpClient';
 import { versionNameProblem, type ChangeLists } from './versionName';
-import { IGNORE_DIRS } from './workspace';
+import { isIgnoredPath } from './workspace';
 import {
   branchBarState,
   branchLabel,
@@ -246,7 +246,7 @@ export function removedPathsToDelete(dry: Pick<RollbackDryRun, 'changes'> | unde
     if (!rel || rel.includes('\0') || rel.includes('\\')) continue;
     const segs = rel.split('/');
     if (segs.some((s) => s === '' || s === '.' || s === '..')) continue;
-    if (segs.some((s) => IGNORE_DIRS.has(s)) || segs[segs.length - 1].startsWith('.env')) continue;
+    if (isIgnoredPath(rel)) continue;
     out.push(rel);
   }
   return out;
@@ -305,7 +305,7 @@ async function pickVersion(ctx: GoBackContext, branchName: string, head: string 
     }
     needPage = false;
     const blockedLine = blocked
-      ? `${count(blocked, 'older version', 'older versions')} can only be restored from Project history in the Hiveku dashboard.`
+      ? `${count(blocked, 'older version', 'older versions')} can only be restored from Project history in Hiveku.`
       : '';
     if (shown.length === 0) {
       void vscode.window.showInformationMessage(`No earlier versions of ${where} to go back to here.${blockedLine ? ` ${blockedLine}` : ''}`);

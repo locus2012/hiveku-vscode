@@ -173,8 +173,8 @@ async function ensureGitignored(root: string): Promise<void> {
   } catch (err) {
     if ((err as { code?: string })?.code !== 'ENOENT') return;
   }
-  // Already covered by `.env.local`, `.env*`, or a bare `.env` rule.
-  if (/^\s*\.env(\.local|\*)?\s*$/m.test(text)) return;
+  // Already covered by `.env.local`, `/.env.local`, `.env*.local`, or `.env*` (never a bare `.env`, which does not ignore `.env.local`).
+  if (/^\s*\/?\.env(?:\*\.local|\.local|\*)\s*$/m.test(text)) return;
   const prefix = text && !text.endsWith('\n') ? '\n' : '';
   const tmp = path.join(root, `.gitignore.${randomUUID()}.tmp`);
   await fs.writeFile(tmp, `${text}${prefix}.env.local\n`, 'utf8');
@@ -308,10 +308,14 @@ NOT included (${notes.length}, listed in the file as comments with the reason): 
   const target = path.join(scm.root, ENV_FILE);
   let exists = false;
   try {
-    await fs.access(target);
+    const st = await fs.lstat(target);
+    if (st.isSymbolicLink()) {
+      vscode.window.showErrorMessage(`Refusing to overwrite symlink ${ENV_FILE}. Remove the symlink first.`);
+      return;
+    }
     exists = true;
-  } catch {
-    /* new file */
+  } catch (err) {
+    if ((err as { code?: string })?.code !== 'ENOENT') throw err;
   }
   if (exists) {
     const ok = await vscode.window.showWarningMessage(
@@ -335,6 +339,11 @@ export async function pushEnv(scm: HivekuScm, clientFor: ClientFor): Promise<voi
   const target = path.join(scm.root, ENV_FILE);
   let text: string;
   try {
+    const st = await fs.lstat(target);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      vscode.window.showErrorMessage(`Refusing to read ${ENV_FILE}: must be a regular file, not a symlink.`);
+      return;
+    }
     text = await fs.readFile(target, 'utf8');
   } catch {
     vscode.window.showWarningMessage(`No ${ENV_FILE} in this project to push. Run "Pull Env" first or create one.`);
@@ -357,7 +366,7 @@ export async function pushEnv(scm: HivekuScm, clientFor: ClientFor): Promise<voi
   const preview = keys.slice(0, 6).join(', ') + (keys.length > 6 ? '…' : '');
   const ok = await vscode.window.showWarningMessage(
     `Push ${keys.length} value(s) from ${ENV_FILE} to Hiveku as DEVELOPMENT values (${preview})? ` +
-      'They are saved for development only (KEY_DEV): staging and production are not changed. The live preview restarts.' +
+      'They are saved for development only (KEY_DEV): staging and production are not changed.' +
       (otherTier.length ? ` Left out (staging or production keys): ${otherTier.join(', ')}.` : ''),
     { modal: true },
     'Push to Hiveku',

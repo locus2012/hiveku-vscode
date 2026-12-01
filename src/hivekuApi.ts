@@ -564,7 +564,6 @@ export interface PullRequestDetail {
   mergeable?: Mergeable | null;
   review_status?: ReviewStatus | null;
   checks?: ReviewChecks | null;
-  preview?: ReviewPreview | null;
 }
 
 export interface ReviewCheckRun {
@@ -578,52 +577,6 @@ export interface ReviewChecks {
   current: boolean | null;
   session_id: string | null;
   runs: ReviewCheckRun[];
-}
-
-export interface ReviewPreview {
-  state: 'live' | 'starting' | 'none';
-  url: string | null;
-  started_for: 'review' | 'person' | null;
-  reason: 'live_data' | 'site_cap' | 'account_cap' | 'failed' | 'idle' | null;
-  withheld?: string[];
-}
-
-export interface EnvBinding {
-  branch: string;
-  bound: boolean;
-  locked?: boolean;
-}
-
-export interface EnvBindings {
-  development: EnvBinding;
-  staging: EnvBinding;
-  production: EnvBinding;
-}
-
-export interface StashResult {
-  status: 'clean' | 'stashed' | 'skipped' | 'failed';
-  reason?: string;
-  branch?: string;
-  boundBranch?: string | null;
-  fileCount?: number;
-  modified?: number;
-  added?: number;
-  deleted?: number;
-  pendingAdds?: number;
-  pendingDeletes?: number;
-  dryRun?: boolean;
-}
-
-export interface StashResponse {
-  kind: 'main' | 'branch';
-  result: StashResult;
-}
-
-export function stashCounts(r: StashResult): { modified: number; added: number; deleted: number; total: number } {
-  const modified = r.modified ?? 0;
-  const added = r.added ?? r.pendingAdds ?? 0;
-  const deleted = r.deleted ?? r.pendingDeletes ?? 0;
-  return { modified, added, deleted, total: r.fileCount ?? modified + added + deleted };
 }
 
 export async function vcsPrList(
@@ -772,70 +725,6 @@ export async function vcsBranchRestore(
 ): Promise<{ branch: string; restored: boolean; archived_at: string | null; archived_pr_number: number | null }> {
   const res = await client.callToolJson<unknown>('project_vcs_branch_restore', { project_id: projectId, branch });
   return unwrap(res);
-}
-
-export function bindingLabel(env: 'development' | 'staging' | 'production', bindings?: EnvBindings | null): string {
-  if (env === 'production') return 'production - always main';
-  const b = bindings?.[env];
-  if (!b) return `${env} - binding unknown`;
-  return b.bound && b.branch && b.branch !== 'main' ? `${env} - serves branch ${b.branch}` : `${env} - serves main`;
-}
-
-/** The tiers currently bound to `branch` (never production). Used when cleaning up a merged branch. */
-export function tiersBoundTo(bindings: EnvBindings | null | undefined, branch: string): Array<'development' | 'staging'> {
-  const out: Array<'development' | 'staging'> = [];
-  for (const env of ['development', 'staging'] as const) {
-    const b = bindings?.[env];
-    if (b?.bound && b.branch === branch) out.push(env);
-  }
-  return out;
-}
-
-export async function vcsEnvBindings(client: HivekuMcpClient, projectId: string): Promise<EnvBindings> {
-  const res = await client.callToolJson<unknown>('project_vcs_env_bindings', { project_id: projectId });
-  return unwrap<EnvBindings>(res);
-}
-
-export interface EnvBindResult extends EnvBindings {
-  warning?: string;
-  warning_code?: string;
-}
-
-export async function vcsEnvBind(
-  client: HivekuMcpClient,
-  projectId: string,
-  environment: 'development' | 'staging',
-  branch: string,
-): Promise<EnvBindResult> {
-  const res = await client.callToolJson<unknown>('project_vcs_env_bind', {
-    project_id: projectId,
-    environment,
-    branch,
-  });
-  const bindings = unwrap<EnvBindings>(res);
-  const warning = readSibling<unknown>(res, 'warning');
-  const warningCode = readSibling<unknown>(res, 'warning_code');
-  return {
-    ...bindings,
-    ...(typeof warning === 'string' && warning.trim() ? { warning: warning.trim() } : {}),
-    ...(typeof warningCode === 'string' && warningCode ? { warning_code: warningCode } : {}),
-  };
-}
-
-export async function vcsStash(
-  client: HivekuMcpClient,
-  projectId: string,
-  environment: 'production' | 'development' | 'staging',
-  dryRun = true,
-  branchName?: string,
-): Promise<StashResponse> {
-  const res = await client.callToolJson<unknown>('project_vcs_stash', {
-    project_id: projectId,
-    environment,
-    dry_run: dryRun,
-    ...(branchName ? { branch_name: branchName } : {}),
-  });
-  return unwrap<StashResponse>(res);
 }
 
 export async function vcsBranchDelete(
@@ -1030,15 +919,4 @@ export async function secretSet(
     apply_to_preview: applyToPreview,
     ...(tier ? { tier } : {}),
   });
-}
-
-// ── Deploy metadata type retained solely for versions.ts helper signatures ────
-export interface DeployStart {
-  deployment_id?: string;
-  deploy_id?: string;
-  status?: string;
-  branch?: string;
-  vcs_commit_id?: string | null;
-  promoted_commit_id?: string | null;
-  note?: string;
 }

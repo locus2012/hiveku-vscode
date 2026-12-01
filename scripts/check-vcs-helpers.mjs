@@ -65,40 +65,11 @@ await check('readSibling prefers data, falls back to root, else undefined', () =
   assert.equal(api.readSibling({ data: {} }, 'working_tree_etag'), undefined);
 });
 
-const bindings = {
-  development: { branch: 'feat/x', bound: true },
-  staging: { branch: 'main', bound: false },
-  production: { branch: 'main', bound: false, locked: true },
-};
-await check('bindingLabel names the served branch per tier', () => {
-  assert.equal(api.bindingLabel('development', bindings), 'development - serves branch feat/x');
-  assert.equal(api.bindingLabel('staging', bindings), 'staging - serves main');
-  assert.equal(api.bindingLabel('production', bindings), 'production - always main');
-});
-await check('bindingLabel never guesses when bindings are unavailable', () => {
-  assert.equal(api.bindingLabel('development', undefined), 'development - binding unknown');
-  assert.equal(api.bindingLabel('production', undefined), 'production - always main');
-});
-await check('tiersBoundTo lists only tiers bound to that branch', () => {
-  assert.deepEqual(api.tiersBoundTo(bindings, 'feat/x'), ['development']);
-  assert.deepEqual(api.tiersBoundTo(bindings, 'main'), []);
-  assert.deepEqual(api.tiersBoundTo(undefined, 'feat/x'), []);
-});
-
 await check('diffSideText: absent side is empty, binary and oversized are labelled', () => {
   assert.equal(api.diffSideText(null), '');
   assert.equal(api.diffSideText({ content: 'hi', encoding: 'utf-8' }), 'hi');
   assert.equal(api.diffSideText({ content: 'aGk=', encoding: 'base64' }), '(binary file — no text diff)');
   assert.equal(api.diffSideText({ tooLarge: true }), '(file over 1 MB — too large to show)');
-});
-
-await check('stashCounts still normalizes both lanes (envelope irregularity kept)', () => {
-  assert.deepEqual(api.stashCounts({ status: 'stashed', modified: 1, pendingAdds: 2, pendingDeletes: 3 }), {
-    modified: 1,
-    added: 2,
-    deleted: 3,
-    total: 6,
-  });
 });
 
 // ── Versions (Wave 2) ─────────────────────────────────────────────────────────
@@ -446,13 +417,6 @@ await check('status bar: Your site (main) by name, a dot and hiveku.commit only 
   assert.equal(versions.branchBarState('main', 0, undefined).command, 'hiveku.switchBranch', 'unknown is not dirty');
 });
 
-await check('deploy gate: the tree a tier ships comes from the bindings, unknown stays unknown', () => {
-  assert.equal(versions.treeThatShips('production', undefined), 'main');
-  assert.equal(versions.treeThatShips('development', bindings), 'feat/x');
-  assert.equal(versions.treeThatShips('staging', bindings), 'main');
-  assert.equal(versions.treeThatShips('development', undefined), null);
-});
-
 await check('push naming: a plain typed name wins, anything else falls back to a name from what changed', () => {
   const changes = { modified: ['src/app/pricing/page.tsx'] };
   assert.deepEqual(versions.pushVersionName(changes, ' Spring prices '), { name: 'Spring prices', typed: 'Spring prices' });
@@ -513,20 +477,12 @@ await check('plainErrorMessage drops the tool wrapper and JSON tail; a timeout r
   assert.equal(versions.plainErrorMessage(new Error('Tool x failed (500): boom — {"a":1}')), 'boom');
 });
 
-await check('after "update live site": "updating" only when the deploy ships the version the rollback made', () => {
-  assert.equal(versions.liveUpdateSentence({ vcs_commit_id: 'v2' }, 'v2'), 'The live site is updating.');
-  assert.equal(versions.liveUpdateSentence({ vcs_commit_id: 'v3', note: 'The version "X" is being put on your live site.' }, 'v2'), 'The version "X" is being put on your live site.');
-  assert.match(versions.liveUpdateSentence({}, 'v2'), /did not confirm it ships the version you went back to/);
-});
-
 await check('what is promised when a push is not a version: nothing that is not scheduled today', () => {
   for (const b of ['main', undefined, 'feat/x']) {
     const line = versions.notVersionedYetSentence(b);
-    assert.match(line, /Hiveku: Save a Version/);
-    assert.doesNotMatch(line, /automatically|quiet minutes/);
+    assert.equal(line, 'Save one any time with Hiveku: Save a Version.');
+    assert.doesNotMatch(line, /automatically|quiet minutes|publishing/);
   }
-  assert.match(versions.notVersionedYetSentence('main'), /publishing Your site to production also saves it first/);
-  assert.doesNotMatch(versions.notVersionedYetSentence('feat/x'), /publishing/);
   assert.match(versions.nothingToSaveMessage('clean'), /everything is already a version/);
   for (const why of ['notes', 'unknown', 'unsupported']) assert.doesNotMatch(versions.nothingToSaveMessage(why), /everything is already a version/);
 });
@@ -565,11 +521,11 @@ await check('the go-back picker never offers a version whose files cannot be rea
   assert.deepEqual(versions.goBackTargets(entries, 'main', 'head').map((e) => e.id), ['a', 'c']);
 });
 
-await check('the too-large answer names only things that exist (no "Hiveku: Reconnect" command)', async () => {
+await check('the too-large answer names only things that exist (no removed commands)', async () => {
   const client = fakeClient({ project_vcs_checkout: refusal(413, { error: 'too big', code: 'content_too_large', total_bytes: 200 * 1024 * 1024 }) });
   await assert.rejects(
     () => versions.checkoutTree(client, 'p1', 'main'),
-    (err) => err instanceof versions.SiteTooLargeError && !/Hiveku: Reconnect/.test(err.message) && /Reconnect Hiveku/.test(err.message),
+    (err) => err instanceof versions.SiteTooLargeError && !/Hiveku: Reconnect|Reconnect Hiveku/.test(err.message) && /Reload the window/.test(err.message),
   );
 });
 

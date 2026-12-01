@@ -19,7 +19,7 @@ import {
 } from './accountBinding';
 import { HivekuMcpClient, isCoreEdgeRefusal } from './mcpClient';
 import * as api from './hivekuApi';
-import { isExternalProject } from './projectKind';
+import { hasLocalCode } from './projectKind';
 
 interface AccountNode {
   kind: 'account';
@@ -186,7 +186,7 @@ export class HivekuTreeProvider implements vscode.TreeDataProvider<HivekuNode> {
       try {
         const sites = await this.getSites(node.record.accountId);
         const codeSites = sites
-          .filter((s) => !isExternalProject(s))
+          .filter((s) => hasLocalCode(s))
           .sort((a, b) => (a.name || a.slug || a.id).localeCompare(b.name || b.slug || b.id));
         if (codeSites.length === 0) {
           return [{ kind: 'message', id: `message:empty:${node.record.accountId}`, label: 'No code site projects' }];

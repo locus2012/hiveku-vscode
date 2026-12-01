@@ -1,4 +1,5 @@
 .vscode/**
+.vscode-test/**
 src/**
 scripts/**
 **/*.ts
@@ -7,5 +8,8 @@ tsconfig.json
 .gitignore
 node_modules/.cache/**
 test/**
+*.vsix
+*.log
+.DS_Store
 AUDIT.md
 MAINTAINERS.md

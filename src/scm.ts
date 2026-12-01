@@ -60,10 +60,13 @@ export const REMOTE_SCHEME = 'hiveku-remote';
  *  non-main `branch` makes the provider serve that branch's working-tree copy;
  *  without it the diff's left side was main's file even on a branch. */
 export function remoteUri(accountId: string, projectId: string, rel: string, branch?: string): vscode.Uri {
-  const b = branch && branch !== 'main' ? `&branch=${encodeURIComponent(branch)}` : '';
-  return vscode.Uri.parse(
-    `${REMOTE_SCHEME}:/${rel}?account=${encodeURIComponent(accountId)}&project=${encodeURIComponent(projectId)}&path=${encodeURIComponent(rel)}${b}`,
-  );
+  const params = new URLSearchParams({ account: accountId, project: projectId, path: rel });
+  if (branch && branch !== 'main') params.set('branch', branch);
+  return vscode.Uri.from({
+    scheme: REMOTE_SCHEME,
+    path: `/${rel}`,
+    query: params.toString(),
+  });
 }
 
 /** Result of the off-main "you're behind" check (working-tree etag compare). */
@@ -308,7 +311,7 @@ export class HivekuScm implements vscode.Disposable {
       verb === 'Saving a version' ? 'Save anyway' : 'Push anyway',
     );
     if (choice === 'Pull first') {
-      await vscode.commands.executeCommand('hiveku.pull');
+      await vscode.commands.executeCommand('hiveku.pull', this);
       return false;
     }
     return choice === 'Save anyway' || choice === 'Push anyway';
@@ -380,7 +383,13 @@ export class HivekuScm implements vscode.Disposable {
               `${path.basename(rel)} — Hiveku (${this.branch}) ↔ local`,
             ],
           }
-        : { command: 'vscode.open', title: 'Open', arguments: [resourceUri] };
+        : kind === 'deleted'
+          ? {
+              command: 'vscode.open',
+              title: 'Open Remote Version',
+              arguments: [remoteUri(this.link.account_id, this.link.project_id, rel, this.branch)],
+            }
+          : { command: 'vscode.open', title: 'Open', arguments: [resourceUri] };
     return {
       resourceUri,
       command,
@@ -501,7 +510,7 @@ export class HivekuScm implements vscode.Disposable {
           'Save anyway',
         );
         if (choice === 'Pull first') {
-          await vscode.commands.executeCommand('hiveku.pull');
+          await vscode.commands.executeCommand('hiveku.pull', this);
           return;
         }
         if (choice !== 'Save anyway') return;
@@ -677,21 +686,14 @@ export class HivekuScm implements vscode.Disposable {
           'Push anyway',
         );
         if (choice === 'Pull first') {
-          await vscode.commands.executeCommand('hiveku.pull');
+          await vscode.commands.executeCommand('hiveku.pull', this);
           return;
         }
         if (choice !== 'Push anyway') return;
       }
     }
 
-    // Deleting remote files is the one irreversible half of a push, and until
-    // now it happened silently: the success toast reported it as an achievement
-    // ("Pushed: 12 file(s), 431 deleted"). The "you're behind" guard above only
-    // fires when the REMOTE moved — wiping 400 remote assets because the local
-    // copy never had them passed straight through. The most common trigger is
-    // benign and invisible: hiveku.includeAssetsOnDownload=false means the
-    // binaries were never downloaded, so the next push proposes deleting all of
-    // them. Name what will go, and require an explicit opt-in.
+    let deletionsSkipped = false;
     if (toDelete.length > 0) {
       const preview = toDelete.slice(0, 10).map((p) => `  • ${p}`).join('\n');
       const more = toDelete.length > 10 ? `\n  …and ${toDelete.length - 10} more` : '';
@@ -711,6 +713,7 @@ export class HivekuScm implements vscode.Disposable {
       if (choice === undefined) return;
       if (choice === 'Upload changes only') {
         this.log.appendLine(`[push] user declined ${toDelete.length} deletion(s); uploading changes only`);
+        deletionsSkipped = true;
         toDelete = [];
       }
       if (toSend.length === 0 && toDelete.length === 0) {
@@ -739,17 +742,10 @@ export class HivekuScm implements vscode.Disposable {
     const failedPaths: string[] = [];
     let saved = 0;
     let deleted = 0;
-    // For the version after the push (versionFlows.versionAfterPush): what
-    // was deleted, and whether the operator cancelled part of it.
     const deletedPaths: string[] = [];
     let cancelledTotal = 0;
-    // Branch pushes report the working-tree fingerprint after each batch; the
-    // last one is what the next behind-guard compares against.
     let lastEtag: string | null | undefined;
     if (this.branch !== 'main' && assetFiles.length > 0) {
-      // Assets are project-wide: builder_project_assets has no branch axis, so
-      // an image pushed from a branch is live for main and every other branch
-      // immediately. Say so rather than let the branch title imply isolation.
       this.log.appendLine(
         `[push] assets are shared across branches — ${assetFiles.length} asset(s) upload to the project's asset store, not to "${this.branch}"`,
       );
@@ -762,26 +758,27 @@ export class HivekuScm implements vscode.Disposable {
         let batch: CommitFile[] = [];
         let batchBytes = 0;
         let batchNo = 0;
+        let cancelledCode = 0;
         const flush = async (): Promise<void> => {
           if (batch.length === 0) return;
+          if (token.isCancellationRequested) {
+            cancelledCode += batch.length;
+            batch = [];
+            batchBytes = 0;
+            return;
+          }
           batchNo++;
-          // A batch can come back PARTIAL: the route stops applying files at its
-          // 85s wall budget (under the edge's ~100-120s 524) and names the paths
-          // it never attempted. Those are not failures and must not be re-sent
-          // as the whole batch (that rewrites every already-saved file and hits
-          // the budget again); the loop continues with exactly remaining_paths,
-          // bounded so a route that made no progress cannot spin.
           let files = batch;
           let continuations = 0;
           batch = [];
           batchBytes = 0;
           for (let attempt = 1; attempt <= 2; attempt++) {
+            if (token.isCancellationRequested) {
+              cancelledCode += files.length;
+              return;
+            }
             let r;
             try {
-              // The code lane targets THIS branch's working tree. Before the
-              // branch parameter existed this wrote main (the live project)
-              // from a branch checkout while the progress title named the
-              // branch — silent corruption of the editor working copy.
               r = await api.filesBulkSave(client, this.link.project_id, files, 'vscode: push local changes', this.branch);
             } catch (e) {
               this.log.appendLine(`[push] code batch ${batchNo} attempt ${attempt} threw: ${(e as Error).message}`);
@@ -806,10 +803,23 @@ export class HivekuScm implements vscode.Disposable {
             this.log.appendLine(
               `[push] code batch ${batchNo} attempt ${attempt}: ${r.summary.succeeded}/${files.length} ok; failed: ${bad.join(', ') || '(unknown)'}`,
             );
-            if (attempt >= 2) failedPaths.push(...(bad.length ? bad : files.map((f) => f.path)));
+            if (attempt >= 2) {
+              failedPaths.push(...(bad.length ? bad : files.map((f) => f.path)));
+            } else if (bad.length > 0) {
+              // Retry only the files that actually failed so already-saved files are not re-sent or double-counted.
+              const badSet = new Set(bad);
+              files = files.filter((f) => badSet.has(f.path));
+            }
           }
         };
-        for (const cf of codeFiles) {
+        for (let i = 0; i < codeFiles.length; i++) {
+          if (token.isCancellationRequested) {
+            cancelledCode += batch.length + (codeFiles.length - i);
+            batch = [];
+            batchBytes = 0;
+            break;
+          }
+          const cf = codeFiles[i];
           if (batch.length >= BATCH_FILES || (batchBytes > 0 && batchBytes + cf.content.length > BATCH_BYTES)) {
             await flush();
             progress.report({ message: `code ${saved}/${codeFiles.length}` });
@@ -821,8 +831,17 @@ export class HivekuScm implements vscode.Disposable {
 
         // ── Asset lane: assets_upload, bounded concurrency, retry once ────────
         let assetDone = 0;
+        let cancelledAssets = 0;
         await runLimited(assetFiles, 5, async (cf) => {
+          if (token.isCancellationRequested) {
+            cancelledAssets++;
+            return;
+          }
           for (let attempt = 1; attempt <= 2; attempt++) {
+            if (token.isCancellationRequested) {
+              cancelledAssets++;
+              return;
+            }
             try {
               await api.assetsUpload(client, this.link.project_id, cf.path, cf.content);
               assetDone++;
@@ -839,10 +858,6 @@ export class HivekuScm implements vscode.Disposable {
         saved += assetDone;
 
         // ── Deletions ─────────────────────────────────────────────────────────
-        // Honour cancellation here specifically: this is the irreversible half,
-        // and stopping between files leaves a partial but coherent state (the
-        // rest simply stay on Hiveku). A cancel button that did nothing would be
-        // worse than none, so the token is actually checked each iteration.
         let cancelledDeletes = 0;
         for (const p of toDelete) {
           if (token.isCancellationRequested) {
@@ -860,45 +875,41 @@ export class HivekuScm implements vscode.Disposable {
             failedPaths.push(p);
           }
         }
-        cancelledTotal = cancelledDeletes;
-        if (cancelledDeletes > 0) {
+        cancelledTotal = cancelledCode + cancelledAssets + cancelledDeletes;
+        if (cancelledTotal > 0) {
+          this.log.appendLine(
+            `[push] cancelled — ${cancelledCode} code, ${cancelledAssets} asset, ${cancelledDeletes} deletion(s) skipped`,
+          );
           void vscode.window.showWarningMessage(
-            `Push cancelled — ${deleted} file(s) deleted, ${cancelledDeletes} left on Hiveku. Uploads already sent were kept. Not saved as a version.`,
+            `Push cancelled — ${saved} saved${deleted ? `, ${deleted} deleted` : ''}, ${cancelledTotal} skipped. Not saved as a version.`,
           );
         }
       },
     );
 
     if (oversized.length) {
-      this.log.appendLine(`[push] SKIPPED oversized assets (>25MB, upload via dashboard): ${oversized.join(', ')}`);
+      this.log.appendLine(`[push] SKIPPED oversized assets (>25MB, upload via Hiveku): ${oversized.join(', ')}`);
     }
     if (failedPaths.length) {
       this.log.appendLine(`[push] FAILED paths (${failedPaths.length}): ${failedPaths.join(', ')}`);
       vscode.window.showErrorMessage(
         `Push incomplete: ${saved} saved${deleted ? `, ${deleted} deleted` : ''}, ${failedPaths.length} failed${oversized.length ? `, ${oversized.length} too big` : ''}. See the Hiveku output channel, then re-run Push. Not saved as a version until every file is in.`,
       );
-    } else {
+    } else if (cancelledTotal === 0) {
       vscode.window.showInformationMessage(
         `Pushed to Hiveku: ${saved} file(s)${deleted ? `, ${deleted} deleted` : ''}${oversized.length ? ` (${oversized.length} too big — see output)` : ''}.`,
       );
     }
 
+    const fullyLanded = failedPaths.length === 0 && cancelledTotal === 0 && !deletionsSkipped;
     if (this.branch === 'main') {
-      if (failedPaths.length === 0 && cancelledTotal === 0) {
+      if (fullyLanded) {
         await this.captureBaseline().catch(() => undefined);
       }
-    } else if (failedPaths.length === 0) {
-      // A push that fully landed makes the local tree the branch's working
-      // tree; record its fingerprint so the next guard is against THIS state.
-      // A partial push keeps the old etag: the operator is told to re-run
-      // Push, and the guard must not silently bless a half-applied tree.
+    } else if (fullyLanded) {
       await this.recordBranchEtag(deleted > 0 ? undefined : lastEtag);
     }
 
-    // Push + version: only a push that FULLY landed becomes a version (a
-    // partial or cancelled one says so above and stays unversioned). The name
-    // comes from the code lane and the deletions only: shared-library images
-    // (assets_upload) are outside versions.
     if (failedPaths.length === 0 && cancelledTotal === 0) {
       // No etag re-read after it: a version moves only the branch's head,
       // never its working tree, so the etag recorded above (what this push's

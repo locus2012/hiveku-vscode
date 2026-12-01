@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.1
+- **Security and dependency updates.** Upgraded bundled `tar` to `^7.5.24` (0 npm audit vulnerabilities), hardened symlink checks across `offboarding`, `accountBinding`, `download`, and `env` (`pullEnv`/`pushEnv`), and switched Desktop encrypted volume detection (`~/.hiveku/volumes/<id>.json`) to fail closed on unreadable or newer-schema records.
+- **Desktop coexistence hardening.** Protected Desktop-touched account folders (`.hiveku/mcp-headers.json`, `sites/*/.hiveku/ref.json`, or a Desktop volume record) from deletion during VS Code disconnect/offboarding, ignored root `CLAUDE.md` / `CLAUDE.local.md` alongside `AGENTS.md`, and restricted `dist`/`build`/`out`/`hiveku-data` ignores to project root so nested routes like `src/app/build/page.tsx` stay visible.
+- **VCS correctness and cleanup.** Removed remaining PR preview actions, environment-binding mutations on branch delete, and the environment-scoped `Move Pending Changes to a Branch` command; fixed `Pull Latest` on `main` to trash remotely deleted files; fixed `Push` cancellation, retry deduplication, and skipped-deletion baseline handling; guarded `File History` restore to `main`; fixed URI encoding for `#`/`?`/`%` paths, clicking deleted files in Source Control, `.gitignore` `.env*.local` handling, and multi-root workspace `Pull first` / status bar tracking.
+
 ## 1.0.0
 - **Focused solely on site-project code and Git-like Source Control.** Removed the Account Console, Agency Dashboard, Operate panels, Helpdesk, Tasks, Workflows, Brand Knowledge, Department Data downloads, local automations, database/media/preview panels, deploy commands, and all bundled Claude Code / Codex skills, slash commands, and workspace scaffolding (`.mcp.json`, `CLAUDE.md`, `AGENTS.md`, `.claude/`, `.codex/`).
 - **Shared `~/.hiveku/accounts/` folder layout.** Accounts and site projects are stored strictly under `~/.hiveku/accounts/<account>/sites/<site>/` (no root folder wizard or `~/Hiveku-Accounts` prompt). Existing account and site folders created by Hiveku Desktop are reused in place without modifying Desktop's `.hiveku/account.json` or overwriting uncommitted local work.
