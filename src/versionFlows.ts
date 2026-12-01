@@ -224,6 +224,8 @@ export interface GoBackContext {
   /** Re-download the tree into the folder after the rollback. */
   pullInto: () => Promise<void>;
   refresh: () => Promise<void>;
+  /** Optional pre-selected version (e.g. from the History sidebar), skipping the version picker. */
+  target?: VersionEntry;
 }
 
 export const GO_BACK = 'Go back';
@@ -352,19 +354,22 @@ export async function goBackToVersion(ctx: GoBackContext): Promise<GoBackOutcome
   const where = branchLabel(ctx.branch);
   const branchName = onMain ? 'main' : ctx.branch;
 
-  // The current head is not a target (the dry run would answer noop), so it
-  // is left out of the picker. Main's head comes from status, a branch's from
-  // its ref; unknown just means it stays in the list.
-  let head: string | null = null;
-  try {
-    head = onMain
-      ? (await vcsStatus(ctx.client, ctx.projectId, 'main')).head_commit_id
-      : ((await api.vcsBranches(ctx.client, ctx.projectId)).find((b) => b.branch_name === ctx.branch)?.head_commit_id ?? null);
-  } catch (e) {
-    ctx.log.appendLine(`[rollback] head unavailable: ${plainErrorMessage(e)}`);
+  let target = ctx.target;
+  if (!target) {
+    // The current head is not a target (the dry run would answer noop), so it
+    // is left out of the picker. Main's head comes from status, a branch's from
+    // its ref; unknown just means it stays in the list.
+    let head: string | null = null;
+    try {
+      head = onMain
+        ? (await vcsStatus(ctx.client, ctx.projectId, 'main')).head_commit_id
+        : ((await api.vcsBranches(ctx.client, ctx.projectId)).find((b) => b.branch_name === ctx.branch)?.head_commit_id ?? null);
+    } catch (e) {
+      ctx.log.appendLine(`[rollback] head unavailable: ${plainErrorMessage(e)}`);
+    }
+    target = await pickVersion(ctx, branchName, head, where);
+    if (!target) return 'cancelled';
   }
-  const target = await pickVersion(ctx, branchName, head, where);
-  if (!target) return 'cancelled';
   const targetName = (target.message ?? '').trim() || 'that version';
 
   let dry: RollbackDryRun;
@@ -593,7 +598,7 @@ const MIN_FETCH_GAP_MS = 15_000;
  * (no dot; a click switches branch), as the compatibility matrix asks.
  */
 export class VersionIndicator implements vscode.Disposable {
-  private readonly state = new Map<string, RemoteDirty & { at: number; branch: string }>();
+  private readonly state = new Map<string, RemoteDirty & { at: number; branch: string; headCommitId: string | null }>();
   /** Folders whose server has project_vcs_status (from the last read). */
   private readonly supported = new Map<string, boolean>();
   private readonly inFlight = new Set<string>();
@@ -621,6 +626,12 @@ export class VersionIndicator implements vscode.Disposable {
     return s && s.branch === folder.branch ? { uncommitted: s.uncommitted, files: s.files } : undefined;
   }
 
+  /** Last known head commit id for the folder's CURRENT branch; undefined when unknown. */
+  headCommitId(folder: IndicatedFolder): string | null | undefined {
+    const s = this.state.get(folder.root);
+    return s && s.branch === folder.branch ? s.headCommitId : undefined;
+  }
+
   /** True once this folder's server has been seen with versions (project_vcs_status). */
   isSupported(folder: IndicatedFolder): boolean {
     return this.supported.get(folder.root) === true;
@@ -635,6 +646,12 @@ export class VersionIndicator implements vscode.Disposable {
   /** After a Changes refresh: read the remote state unless it was read moments ago. */
   refreshSoon(folder: IndicatedFolder): void {
     void this.fetch(folder, false);
+  }
+
+  /** Drop cached state for a disposed/removed workspace folder. */
+  clear(root: string): void {
+    const had = this.state.delete(root) || this.supported.delete(root);
+    if (had) this.changed.fire();
   }
 
   /** Read now (after a push, a version save, a rollback). */
@@ -662,9 +679,22 @@ export class VersionIndicator implements vscode.Disposable {
       const status = await vcsStatus(client, folder.link.project_id, folder.branch);
       // Only the assistant's notes changing is not a change a person would
       // recognise: no dot for it.
-      const next = { uncommitted: needsVersion(status), files: status.latest_changes?.files, at: Date.now(), branch: folder.branch };
+      const next = {
+        uncommitted: needsVersion(status),
+        files: status.latest_changes?.files,
+        at: Date.now(),
+        branch: folder.branch,
+        headCommitId: status.head_commit_id ?? null,
+      };
       this.state.set(folder.root, next);
-      if (!wasSupported || !prev || prev.uncommitted !== next.uncommitted || prev.files !== next.files || prev.branch !== next.branch) {
+      if (
+        !wasSupported ||
+        !prev ||
+        prev.uncommitted !== next.uncommitted ||
+        prev.files !== next.files ||
+        prev.branch !== next.branch ||
+        prev.headCommitId !== next.headCommitId
+      ) {
         this.changed.fire();
       }
     } catch (e) {

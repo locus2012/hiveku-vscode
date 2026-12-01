@@ -29,85 +29,121 @@ async function assertNotSymlinkIfPresent(target: string): Promise<void> {
   }
 }
 
+const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
+
 /**
  * Download and extract a snapshot tarball into `destRoot`.
  * Returns the set of normalized project-relative file paths extracted from the archive.
  */
-export async function downloadAndExtract(downloadUrl: string, destRoot: string): Promise<Set<string>> {
+export async function downloadAndExtract(
+  downloadUrl: string,
+  destRoot: string,
+  opts: { timeoutMs?: number } = {},
+): Promise<Set<string>> {
   const parentDir = path.dirname(path.resolve(destRoot));
   await assertNotSymlinkIfPresent(parentDir);
   await assertNotSymlinkIfPresent(destRoot);
 
-  const res = await fetch(downloadUrl, { headers: { 'User-Agent': hivekuUserAgent() } });
-  const refusal = edgeRefusalMessage(res);
-  if (refusal) {
-    // A 202 challenge is res.ok, so without this the firewall's empty body
-    // would reach tar as an empty stream and the error would blame the
-    // archive. A 403 carrying x-hiveku-firewall is the firewall's block, named
-    // as such; a 403 without it (an expired signed link) is the server's own
-    // answer and falls through to the body read below.
-    throw new Error(`Download failed: ${refusal}`);
-  }
-  if (!res.ok) {
-    // Read the body before giving up on it. The server sends a JSON error with
-    // the actual cause (an expired link, a size refusal, the underlying S3
-    // error name) and this used to discard it, leaving "Download failed: HTTP
-    // 502" as the entire diagnosis for a bug that took a day to find.
-    let detail = '';
-    try {
-      const body = (await res.text()).trim();
-      if (body) {
-        try {
-          const parsed = JSON.parse(body) as { error?: unknown; details?: unknown; hint?: unknown };
-          detail =
-            [parsed.error, parsed.details, parsed.hint]
-              .filter((v): v is string => typeof v === 'string' && v.length > 0)
-              .join(' — ') || body.slice(0, 300);
-        } catch {
-          detail = body.slice(0, 300);
-        }
-      }
-    } catch {
-      /* body unreadable — fall back to the bare status */
-    }
-    throw new Error(`Download failed: HTTP ${res.status}${detail ? ` — ${detail}` : ''}`);
-  }
-  if (!res.body) throw new Error('Download failed: empty response body');
-
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hiveku-snap-'));
-  const tarPath = path.join(tmpDir, 'project.tar.gz');
+  const timeoutMs = opts.timeoutMs ?? DOWNLOAD_TIMEOUT_MS;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(new Error('Download timed out after 5 minutes.')), timeoutMs);
   try {
-    // Stream to disk rather than res.arrayBuffer().
-    //
-    // Buffering held the ENTIRE archive in the extension host's heap before a
-    // single byte was written — hundreds of MB for a large project, in the same
-    // process as the editor UI, where an allocation failure takes VS Code's
-    // extension host down rather than just failing the download. Streaming
-    // keeps this flat no matter how big the project is.
-    await pipeline(Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0]), createWriteStream(tarPath));
-
-    await fs.mkdir(destRoot, { recursive: true });
-    await assertNotSymlinkIfPresent(destRoot);
-    const extracted = new Set<string>();
-    await tar.x({
-      file: tarPath,
-      cwd: destRoot,
-      filter: (entryPath, entry) => {
-        const kind = (entry as { type?: string }).type;
-        if (kind === 'SymbolicLink' || kind === 'Link') return false;
-        const normalized = entryPath.replace(/\\/g, '/');
-        if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) return false;
-        const clean = normalized.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
-        if (!clean || clean.split('/').some((seg) => seg === '..')) return false;
-        if (isIgnoredPath(clean)) return false;
-        if (kind === 'File' || kind === 'OldFile' || kind === 'ContiguousFile') {
-          extracted.add(clean);
+    let res: Response;
+    try {
+      res = await fetch(downloadUrl, {
+        headers: { 'User-Agent': hivekuUserAgent() },
+        signal: ctrl.signal,
+      });
+    } catch (err) {
+      if (ctrl.signal.aborted) {
+        throw ctrl.signal.reason instanceof Error ? ctrl.signal.reason : new Error('Download timed out.');
+      }
+      throw err;
+    }
+    const refusal = edgeRefusalMessage(res);
+    if (refusal) {
+      await res.body?.cancel().catch(() => undefined);
+      // A 202 challenge is res.ok, so without this the firewall's empty body
+      // would reach tar as an empty stream and the error would blame the
+      // archive. A 403 carrying x-hiveku-firewall is the firewall's block, named
+      // as such; a 403 without it (an expired signed link) is the server's own
+      // answer and falls through to the body read below.
+      throw new Error(`Download failed: ${refusal}`);
+    }
+    if (!res.ok) {
+      // Read the body before giving up on it. The server sends a JSON error with
+      // the actual cause (an expired link, a size refusal, the underlying S3
+      // error name) and this used to discard it, leaving "Download failed: HTTP
+      // 502" as the entire diagnosis for a bug that took a day to find.
+      let detail = '';
+      try {
+        const body = (await res.text()).trim();
+        if (body) {
+          try {
+            const parsed = JSON.parse(body) as { error?: unknown; details?: unknown; hint?: unknown };
+            detail =
+              [parsed.error, parsed.details, parsed.hint]
+                .filter((v): v is string => typeof v === 'string' && v.length > 0)
+                .join(' — ') || body.slice(0, 300);
+          } catch {
+            detail = body.slice(0, 300);
+          }
         }
-        return true;
-      },
-    });
-    return extracted;
+      } catch {
+        /* body unreadable — fall back to the bare status */
+      }
+      throw new Error(`Download failed: HTTP ${res.status}${detail ? ` — ${detail}` : ''}`);
+    }
+    if (!res.body) throw new Error('Download failed: empty response body');
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hiveku-snap-'));
+    const tarPath = path.join(tmpDir, 'project.tar.gz');
+    try {
+      // Stream to disk rather than res.arrayBuffer().
+      //
+      // Buffering held the ENTIRE archive in the extension host's heap before a
+      // single byte was written — hundreds of MB for a large project, in the same
+      // process as the editor UI, where an allocation failure takes VS Code's
+      // extension host down rather than just failing the download. Streaming
+      // keeps this flat no matter how big the project is.
+      try {
+        await pipeline(
+          Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0]),
+          createWriteStream(tarPath),
+          { signal: ctrl.signal },
+        );
+      } catch (err) {
+        if (ctrl.signal.aborted) {
+          throw ctrl.signal.reason instanceof Error ? ctrl.signal.reason : new Error('Download timed out.');
+        }
+        throw err;
+      }
+
+      await fs.mkdir(destRoot, { recursive: true });
+      await assertNotSymlinkIfPresent(destRoot);
+      const extracted = new Set<string>();
+      await tar.x({
+        file: tarPath,
+        cwd: destRoot,
+        filter: (entryPath, entry) => {
+          const kind = (entry as { type?: string }).type;
+          if (kind === 'SymbolicLink' || kind === 'Link') return false;
+          const normalized = entryPath.replace(/\\/g, '/');
+          if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) return false;
+          const clean = normalized.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+          if (!clean || clean.split('/').some((seg) => seg === '..')) return false;
+          if (isIgnoredPath(clean)) return false;
+          if (kind === 'File' || kind === 'OldFile' || kind === 'ContiguousFile') {
+            extracted.add(clean);
+          }
+          return true;
+        },
+      });
+      return extracted;
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+    }
   } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+    clearTimeout(timer);
   }
 }

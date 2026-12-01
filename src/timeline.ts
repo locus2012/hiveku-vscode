@@ -15,18 +15,34 @@ export interface ResolvedFile {
   relPath: string;
   branch: string;
   onRestored?: () => Promise<void>;
+  /** Fires right after a server-side file restore succeeds, even if the user declines Pull Latest. */
+  onRemoteRestored?: () => Promise<void> | void;
 }
 export type FileResolver = (uri: vscode.Uri) => ResolvedFile | undefined;
 
-const DIFF_SCHEME = 'hiveku-version';
+export const FILE_HISTORY_SCHEME = 'hiveku-version';
+const DIFF_SCHEME = FILE_HISTORY_SCHEME;
+
+export interface FileHistoryHandle {
+  invalidateAll(): void;
+}
 
 export function registerFileHistory(
   context: vscode.ExtensionContext,
   resolve: FileResolver,
   clientFor: (accountId: string) => Promise<HivekuMcpClient>,
-): void {
+): FileHistoryHandle {
+  const emitter = new vscode.EventEmitter<vscode.Uri>();
+  const servedUris = new Map<string, vscode.Uri>();
   const diffProvider: vscode.TextDocumentContentProvider = {
+    onDidChange: emitter.event,
     async provideTextDocumentContent(docUri: vscode.Uri): Promise<string> {
+      const key = docUri.toString();
+      if (servedUris.size >= 200 && !servedUris.has(key)) {
+        const first = servedUris.keys().next().value;
+        if (first) servedUris.delete(first);
+      }
+      servedUris.set(key, docUri);
       const p = new URLSearchParams(docUri.query);
       try {
         const client = await clientFor(p.get('account') ?? '');
@@ -37,22 +53,35 @@ export function registerFileHistory(
     },
   };
 
+  const closeSub = vscode.workspace.onDidCloseTextDocument?.((doc) => {
+    if (doc.uri.scheme === DIFF_SCHEME) servedUris.delete(doc.uri.toString());
+  });
+
+  const invalidateAll = (): void => {
+    for (const u of servedUris.values()) emitter.fire(u);
+  };
+
   context.subscriptions.push(
+    emitter,
+    ...(closeSub ? [closeSub] : []),
     vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, diffProvider),
-    vscode.commands.registerCommand('hiveku.fileHistory', (uri?: vscode.Uri) => showHistory(resolve, clientFor, uri)),
+    vscode.commands.registerCommand('hiveku.fileHistory', (uri?: vscode.Uri) => showHistory(resolve, clientFor, uri, invalidateAll)),
     vscode.commands.registerCommand('hiveku.openFileVersionDiff', (arg: ResolvedFile & { version: number }) =>
       openDiff(arg),
     ),
     vscode.commands.registerCommand('hiveku.restoreFileVersion', (arg: ResolvedFile & { version: number }) =>
-      restore(arg, clientFor),
+      restore(arg, clientFor, invalidateAll),
     ),
   );
+
+  return { invalidateAll };
 }
 
 async function showHistory(
   resolve: FileResolver,
   clientFor: (accountId: string) => Promise<HivekuMcpClient>,
   uri?: vscode.Uri,
+  onAfterRestore?: () => void,
 ): Promise<void> {
   const docUri = uri ?? vscode.window.activeTextEditor?.document.uri;
   if (!docUri) {
@@ -103,7 +132,7 @@ async function showHistory(
     );
     if (!action) return;
     if (action.id === 'diff') await openDiff(arg);
-    else await restore(arg, clientFor);
+    else await restore(arg, clientFor, onAfterRestore);
   } catch (err) {
     vscode.window.showErrorMessage(`Hiveku: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -130,6 +159,7 @@ async function openDiff(arg: ResolvedFile & { version: number }): Promise<void> 
 async function restore(
   arg: ResolvedFile & { version: number },
   clientFor: (accountId: string) => Promise<HivekuMcpClient>,
+  onAfterRestore?: () => void,
 ): Promise<void> {
   if (!arg) return;
   if (arg.branch !== 'main') {
@@ -147,6 +177,8 @@ async function restore(
   try {
     const client = await clientFor(arg.accountId);
     await api.fileRestore(client, arg.projectId, arg.relPath, arg.version);
+    onAfterRestore?.();
+    await arg.onRemoteRestored?.();
     const choice = await vscode.window.showInformationMessage(
       `Restored ${arg.relPath} to v${arg.version} on main.`,
       ...(arg.onRestored ? ['Pull Latest'] : []),

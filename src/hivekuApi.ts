@@ -50,12 +50,30 @@ export interface CommitSummary {
   revertable?: boolean;
 }
 
+export interface BranchVsMain {
+  state: 'has_changes' | 'matches_main' | 'all_merged_behind' | 'no_changes_yet' | 'unknown';
+  unmerged_files: number | null;
+  added: number | null;
+  modified: number | null;
+  removed: number | null;
+  main_ahead_files: number | null;
+  total_diff_files: number | null;
+  has_new_work_since_merge?: boolean;
+  sample_paths?: string[];
+  compared_to?: string;
+}
+
 export interface BranchRef {
   branch_name: string;
   head_commit_id: string | null;
   is_default: boolean;
   ahead?: number | null;
   behind?: number | null;
+  behind_branch?: string | null;
+  description?: string | null;
+  updated_at?: string;
+  vs_main?: BranchVsMain | null;
+  last_edited_by?: { kind?: string; name?: string | null; is_agent?: boolean } | null;
   /** The branch's working tree has edits not yet promoted into a commit. */
   uncommitted?: boolean;
   /** Short fingerprint of the working tree; null when unknown. */
@@ -503,7 +521,7 @@ export async function vcsBranches(client: HivekuMcpClient, projectId: string): P
   return Array.isArray(list) ? list : [];
 }
 
-// ── Native pull requests, branch bindings, stash ─────────────────────────────
+// ── Native pull requests ─────────────────────────────────────────────────────
 
 export interface PullRequest {
   id: string;
@@ -517,7 +535,10 @@ export interface PullRequest {
   merged_at: string | null;
   closed_at: string | null;
   is_draft?: boolean;
+  author_name?: string | null;
+  comment_count?: number;
   review_status?: ReviewStatus | null;
+  checks?: ReviewChecks | null;
   branch_archived?: boolean | null;
   restorable_until?: string | null;
   mergeable_state?: MergeableState | null;

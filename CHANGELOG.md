@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0
+- **Native GitHub-like Git UX inside VS Code.**
+  - **Inline editor gutter diffs (`quickDiffProvider`):** live green/blue/red editor margin indicators, click-to-peek inline diff, and inline revert hunk on every project file, updating live across branch switches, commits, pushes, and pulls without reopening tabs.
+  - **Explorer, Editor Tab, and Source Control status badges (`FileDecorationProvider`):** real `M`, `A`, and `D` file badges with git theme colors and collapsed parent-folder indicators.
+  - **Branches sidebar view (`hiveku.branches`):** shows all branches with current/default markers and ahead/behind counts; expand any non-current branch to browse changed files with click-to-diff, and switch, compare, create a pull request, merge, or delete directly from the sidebar.
+  - **Pull Requests sidebar view (`hiveku.pullRequests`):** shows Open and Closed pull requests with status, conflict, draft, and check icons; expand any PR to inspect checks, status, and changed files with one-click side-by-side diffs, and merge, resolve conflicts, checkout branch, close, reopen, or open in Hiveku.
+  - **History sidebar view (`hiveku.history`):** shows the current branch's saved versions with pagination (`Show older versions…`) and inline `Go Back to This Version`.
+- **Reliability and audit fixes.**
+  - Live `onDidChange` invalidation for `hiveku-remote:`, `hiveku-vcs:`, and `hiveku-version:` virtual diff tabs (including after merge and conflict resolution), and clean 404/error handling so quick-diff never diffs code against error prose.
+  - Fixed `Pull Latest` on `main` when `includeAssetsOnDownload` is off so remotely deleted source files under `app/`, `components/`, or `lib/` are trashed cleanly while public and binary assets stay preserved.
+  - Fixed overlapping `HivekuScm.refresh()` race conditions, added short-lived branch-tree caching for watcher refreshes, fixed SCM reloading after account restore/sign-in/connect, fixed multi-root status bar persistence on diff tabs, gated `File History` menu to open Hiveku projects, added download timeouts, and hardened `.env.local` directory checks and `Push` cancellation counters.
+
 ## 1.0.1
 - **Security and dependency updates.** Upgraded bundled `tar` to `^7.5.24` (0 npm audit vulnerabilities), hardened symlink checks across `offboarding`, `accountBinding`, `download`, and `env` (`pullEnv`/`pushEnv`), and switched Desktop encrypted volume detection (`~/.hiveku/volumes/<id>.json`) to fail closed on unreadable or newer-schema records.
 - **Desktop coexistence hardening.** Protected Desktop-touched account folders (`.hiveku/mcp-headers.json`, `sites/*/.hiveku/ref.json`, or a Desktop volume record) from deletion during VS Code disconnect/offboarding, ignored root `CLAUDE.md` / `CLAUDE.local.md` alongside `AGENTS.md`, and restricted `dist`/`build`/`out`/`hiveku-data` ignores to project root so nested routes like `src/app/build/page.tsx` stay visible.

@@ -39,7 +39,11 @@ export interface RemoteStatus {
   tracked: boolean; // false when no baseline recorded
 }
 
-type ChangeKind = 'modified' | 'added' | 'deleted';
+export type ChangeKind = 'modified' | 'added' | 'deleted';
+
+const KIND_PRIORITY: Record<ChangeKind, number> = { deleted: 1, added: 2, modified: 3 };
+const FOLD_CASE = process.platform === 'darwin' || process.platform === 'win32';
+const BRANCH_TREE_CACHE_TTL_MS = 60_000;
 
 /** Run `fn` over `items` with at most `limit` in flight at once. */
 async function runLimited<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
@@ -56,12 +60,26 @@ async function runLimited<T>(items: T[], limit: number, fn: (item: T) => Promise
 /** Scheme backing the read-only "what Hiveku currently has" side of a diff. */
 export const REMOTE_SCHEME = 'hiveku-remote';
 
+/**
+ * Dynamic branch marker used by `quickDiffProvider` so open editor tabs
+ * automatically diff against whichever branch is currently checked out after
+ * `switchBranch()` fires `onDidChange`, without closing/reopening tabs.
+ */
+export const ACTIVE_BRANCH_SENTINEL = '__active__';
+
 /** Encode the coordinates the content provider needs to fetch one file. A
  *  non-main `branch` makes the provider serve that branch's working-tree copy;
  *  without it the diff's left side was main's file even on a branch. */
-export function remoteUri(accountId: string, projectId: string, rel: string, branch?: string): vscode.Uri {
+export function remoteUri(
+  accountId: string,
+  projectId: string,
+  rel: string,
+  branch?: string,
+  mode?: 'quickdiff' | 'diff',
+): vscode.Uri {
   const params = new URLSearchParams({ account: accountId, project: projectId, path: rel });
   if (branch && branch !== 'main') params.set('branch', branch);
+  if (mode) params.set('mode', mode);
   return vscode.Uri.from({
     scheme: REMOTE_SCHEME,
     path: `/${rel}`,
@@ -85,6 +103,11 @@ export class HivekuScm implements vscode.Disposable {
   private readonly changes: vscode.SourceControlResourceGroup;
   private readonly disposables: vscode.Disposable[] = [];
   private statuses = new Map<string, ChangeKind>();
+  private dirtyDirs = new Map<string, ChangeKind>();
+  private refreshGen = 0;
+  private activeRefresh: { gen: number; fromWatcher: boolean; promise: Promise<void> } | undefined;
+  private disposed = false;
+  private branchTreeCache: { branch: string; at: number; map: Map<string, string> } | undefined;
   private watchTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly branchChanged = new vscode.EventEmitter<string>();
   /** Fires with the new branch name after every switch — from the Switch
@@ -94,6 +117,9 @@ export class HivekuScm implements vscode.Disposable {
   /** Fires after every refresh(), so the status bar's change dot stays current. */
   private readonly refreshed = new vscode.EventEmitter<void>();
   readonly onDidRefresh = this.refreshed.event;
+  /** Fires when remote file content may have changed (`undefined` = whole project, string = single rel path). */
+  private readonly remoteContentChanged = new vscode.EventEmitter<string | undefined>();
+  readonly onDidChangeRemoteContent = this.remoteContentChanged.event;
 
   constructor(
     private readonly rootUri: vscode.Uri,
@@ -104,6 +130,14 @@ export class HivekuScm implements vscode.Disposable {
     this.sc = vscode.scm.createSourceControl('hiveku', `Hiveku: ${link.project_name}`, rootUri);
     this.sc.inputBox.placeholder = 'Version name, e.g. Updated the Home page (saved to Hiveku)';
     this.sc.acceptInputCommand = { command: 'hiveku.commit', title: 'Save a version to Hiveku' };
+    this.sc.quickDiffProvider = {
+      provideOriginalResource: (uri: vscode.Uri): vscode.Uri | undefined => {
+        if (uri.scheme !== 'file') return undefined;
+        const rel = this.isFileInside(uri.fsPath);
+        if (!rel) return undefined;
+        return remoteUri(this.link.account_id, this.link.project_id, rel, ACTIVE_BRANCH_SENTINEL, 'quickdiff');
+      },
+    };
     this.changes = this.sc.createResourceGroup('changes', 'Changes');
 
     // Keep the Changes list live. Without a watcher it only ever reflected the
@@ -115,28 +149,65 @@ export class HivekuScm implements vscode.Disposable {
       new vscode.RelativePattern(rootUri, '**/*'),
     );
     const bump = (uri?: vscode.Uri): void => {
+      if (this.disposed) return;
       if (uri) {
-        const rel = path.relative(this.root, uri.fsPath).split(path.sep).join('/');
-        if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || isIgnoredPath(rel)) return;
+        const rel = this.isFileInside(uri.fsPath);
+        if (!rel) return;
       }
       if (this.watchTimer) clearTimeout(this.watchTimer);
       this.watchTimer = setTimeout(() => {
         this.watchTimer = undefined;
-        void this.refresh().catch(() => undefined);
+        if (this.disposed) return;
+        void this.refresh({ fromWatcher: true }).catch(() => undefined);
       }, 700);
     };
     watcher.onDidCreate(bump);
     watcher.onDidChange(bump);
     watcher.onDidDelete(bump);
-    this.disposables.push(this.sc, this.changes, watcher, this.branchChanged, this.refreshed);
+    this.disposables.push(this.sc, this.changes, watcher, this.branchChanged, this.refreshed, this.remoteContentChanged);
   }
 
   get root(): string {
     return this.rootUri.fsPath;
   }
 
+  /**
+   * Normalized POSIX relative path when `fsPath` lives inside this project and
+   * is not an ignored/local-only path; otherwise `undefined`.
+   */
+  isFileInside(fsPath: string): string | undefined {
+    const resolvedRoot = path.resolve(this.root);
+    const resolvedFile = path.resolve(fsPath);
+    const cmpRoot = FOLD_CASE ? resolvedRoot.toLowerCase() : resolvedRoot;
+    const cmpFile = FOLD_CASE ? resolvedFile.toLowerCase() : resolvedFile;
+    const prefix = cmpRoot.endsWith(path.sep) ? cmpRoot : cmpRoot + path.sep;
+    if (cmpFile === cmpRoot || !cmpFile.startsWith(prefix)) return undefined;
+    const rel = path.relative(resolvedRoot, resolvedFile).split(path.sep).join('/');
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || isIgnoredPath(rel)) return undefined;
+    return rel;
+  }
+
+  getStatus(rel: string): ChangeKind | undefined {
+    return this.statuses.get(rel);
+  }
+
+  getStatuses(): ReadonlyMap<string, ChangeKind> {
+    return this.statuses;
+  }
+
+  getDirtyDirectories(): ReadonlyMap<string, ChangeKind> {
+    return this.dirtyDirs;
+  }
+
+  invalidateBranchTreeCache(): void {
+    this.branchTreeCache = undefined;
+  }
+
   dispose(): void {
+    this.disposed = true;
+    this.refreshGen++;
     if (this.watchTimer) clearTimeout(this.watchTimer);
+    this.watchTimer = undefined;
     for (const d of this.disposables) d.dispose();
   }
 
@@ -147,27 +218,78 @@ export class HivekuScm implements vscode.Disposable {
   /** Recompute local-vs-Hiveku diff and populate the Changes group. On `main`
    *  we use the server-side diff; on a branch we diff locally against the
    *  branch's S3 tree (which never touches the live project). */
-  async refresh(): Promise<void> {
+  async refresh(opts: { fromWatcher?: boolean } = {}): Promise<void> {
+    if (this.disposed) return;
+    // Never let a debounced watcher refresh (which may use branchTreeCache)
+    // supersede an in-flight explicit refresh — just await the explicit one.
+    if (opts.fromWatcher && this.activeRefresh && !this.activeRefresh.fromWatcher) {
+      return this.activeRefresh.promise;
+    }
+
+    const gen = ++this.refreshGen;
+    const branch = this.branch;
+    const run = this.runRefresh(gen, branch, !!opts.fromWatcher);
+    const slot = { gen, fromWatcher: !!opts.fromWatcher, promise: run };
+    this.activeRefresh = slot;
+    try {
+      await run;
+    } finally {
+      if (this.activeRefresh === slot) this.activeRefresh = undefined;
+    }
+    // If a newer refresh superseded this one while we were still active on the
+    // same branch, wait for that newer refresh so callers like commit()/pull()
+    // /switchBranch() never observe stale `statuses` or `sc.count`.
+    while (!this.disposed && this.branch === branch && this.activeRefresh && this.activeRefresh.gen > gen) {
+      await this.activeRefresh.promise;
+    }
+  }
+
+  private async runRefresh(gen: number, branch: string, fromWatcher: boolean): Promise<void> {
+    const stale = (): boolean => this.disposed || gen !== this.refreshGen || this.branch !== branch;
+
     const client = await this.clientFactory();
+    if (stale()) return;
+
     let changed: string[] = [];
     let added: string[] = [];
     let deleted: string[] = [];
 
-    if (this.branch === 'main') {
+    if (branch === 'main') {
       const manifest = await buildManifest(this.root);
+      if (stale()) return;
       const status = await api.filesStatus(client, this.link.project_id, manifest);
+      if (stale()) return;
       changed = status.changed.map((f) => f.path);
       added = status.only_local.map((f) => f.path);
       deleted = status.only_remote.map((f) => f.path);
     } else {
-      // Paged (versions.ts): a whole-tree answer is refused over 150 MB.
-      const tree = await checkoutTree(client, this.link.project_id, this.branch);
-      const treeMap = new Map(tree.files.map((f) => [f.path, treeFileHash(f.content, f.encoding)]));
+      let treeMap: Map<string, string>;
+      if (
+        fromWatcher &&
+        this.branchTreeCache &&
+        this.branchTreeCache.branch === branch &&
+        Date.now() - this.branchTreeCache.at < BRANCH_TREE_CACHE_TTL_MS
+      ) {
+        treeMap = this.branchTreeCache.map;
+      } else {
+        // Paged (versions.ts): a whole-tree answer is refused over 150 MB.
+        const tree = await checkoutTree(client, this.link.project_id, branch);
+        if (stale()) return;
+        treeMap = new Map(tree.files.map((f) => [f.path, treeFileHash(f.content, f.encoding)]));
+        this.branchTreeCache = { branch, at: Date.now(), map: treeMap };
+      }
       const localMap = new Map<string, string>();
       for (const rel of await walkFiles(this.root)) {
-        const buf = await fs.readFile(path.join(this.root, rel));
+        if (stale()) return;
+        let buf: Buffer;
+        try {
+          buf = await fs.readFile(path.join(this.root, rel));
+        } catch {
+          continue;
+        }
         localMap.set(rel, storedHashOf(buf).hash);
       }
+      if (stale()) return;
       for (const [p, h] of localMap) {
         if (!treeMap.has(p)) added.push(p);
         else if (treeMap.get(p) !== h) changed.push(p);
@@ -178,36 +300,56 @@ export class HivekuScm implements vscode.Disposable {
     // a deletion, or saving a version would delete it from Hiveku.
     deleted = deleted.filter((p) => !isIgnoredPath(p));
 
+    const prevAdded = new Set<string>();
+    for (const [p, k] of this.statuses) if (k === 'added') prevAdded.add(p);
+
     this.statuses.clear();
+    this.dirtyDirs.clear();
     const states: vscode.SourceControlResourceState[] = [];
-    for (const p of changed) {
-      this.statuses.set(p, 'modified');
-      states.push(this.resourceState(p, 'modified'));
-    }
-    for (const p of added) {
-      this.statuses.set(p, 'added');
-      states.push(this.resourceState(p, 'added'));
-    }
-    for (const p of deleted) {
-      this.statuses.set(p, 'deleted');
-      states.push(this.resourceState(p, 'deleted'));
-    }
+    const record = (p: string, kind: ChangeKind): void => {
+      this.statuses.set(p, kind);
+      states.push(this.resourceState(p, kind));
+      let dir = path.posix.dirname(p);
+      while (dir && dir !== '.') {
+        const cur = this.dirtyDirs.get(dir);
+        if (!cur || KIND_PRIORITY[kind] > KIND_PRIORITY[cur]) {
+          this.dirtyDirs.set(dir, kind);
+        }
+        const next = path.posix.dirname(dir);
+        if (next === dir) break;
+        dir = next;
+      }
+    };
+    for (const p of changed) record(p, 'modified');
+    for (const p of added) record(p, 'added');
+    for (const p of deleted) record(p, 'deleted');
 
     this.changes.resourceStates = states;
     this.sc.count = states.length;
     this.sc.inputBox.placeholder =
-      this.branch === 'main'
+      branch === 'main'
         ? 'Version name for Your site (main), e.g. Updated the Home page'
-        : `Version name for ${this.branch}, e.g. Updated the Home page`;
+        : `Version name for ${branch}, e.g. Updated the Home page`;
 
     // When the working tree is fully in sync with remote `main` — which is the
     // state right after a commit made out-of-band (e.g. Claude Code calling
     // project_vcs_commit via MCP) — re-anchor the "you're behind" baseline so it
     // stays accurate. Only fires when local == remote, so it can never mask a
     // genuine behind state (that leaves files in the change set).
-    if (this.branch === 'main' && states.length === 0) {
+    if (branch === 'main' && states.length === 0) {
       await captureBaseline(this.root).catch(() => undefined);
+      if (stale()) return;
     }
+
+    // Notify QuickDiff if any path flipped into or out of 'added' status.
+    const nextAdded = new Set(added);
+    for (const p of prevAdded) {
+      if (!nextAdded.has(p)) this.remoteContentChanged.fire(p);
+    }
+    for (const p of nextAdded) {
+      if (!prevAdded.has(p)) this.remoteContentChanged.fire(p);
+    }
+
     this.refreshed.fire();
   }
 
@@ -357,28 +499,25 @@ export class HivekuScm implements vscode.Disposable {
     };
     await writeProjectLink(this.root, this.link);
     if (branchName !== 'main' && !tree.working_tree_etag) await this.recordBranchEtag();
-    this.branchChanged.fire(branchName);
+    this.branchTreeCache = undefined;
     await this.refresh();
+    this.remoteContentChanged.fire(undefined);
+    this.branchChanged.fire(branchName);
     vscode.window.showInformationMessage(`Switched to branch "${branchName}".`);
   }
 
   private resourceState(rel: string, kind: ChangeKind): vscode.SourceControlResourceState {
     const resourceUri = vscode.Uri.file(path.join(this.root, rel));
-    const letter = kind === 'modified' ? 'M' : kind === 'added' ? 'A' : 'D';
-    // Clicking a changed file used to do nothing — no command, no
-    // quickDiffProvider, no per-file menu. The only ways to see what changed
-    // were a branch-level compare or a version history, neither of which diffs
-    // the working tree against Hiveku. For an operator reviewing what an agent
-    // did before it reaches a client's site, that was the largest gap in the
-    // loop. A modified file now opens a real side-by-side diff; an added file
-    // just opens, since there is no remote side to compare against.
+    // Modified files open a native side-by-side diff; deleted files open the
+    // remote version; added files open locally. Badges (M/A/D) and colors come
+    // from HivekuDecorationProvider (FileDecorationProvider).
     const command: vscode.Command =
       kind === 'modified'
         ? {
             command: 'vscode.diff',
             title: 'Compare with Hiveku',
             arguments: [
-              remoteUri(this.link.account_id, this.link.project_id, rel, this.branch),
+              remoteUri(this.link.account_id, this.link.project_id, rel, this.branch, 'diff'),
               resourceUri,
               `${path.basename(rel)} — Hiveku (${this.branch}) ↔ local`,
             ],
@@ -387,7 +526,7 @@ export class HivekuScm implements vscode.Disposable {
           ? {
               command: 'vscode.open',
               title: 'Open Remote Version',
-              arguments: [remoteUri(this.link.account_id, this.link.project_id, rel, this.branch)],
+              arguments: [remoteUri(this.link.account_id, this.link.project_id, rel, this.branch, 'diff')],
             }
           : { command: 'vscode.open', title: 'Open', arguments: [resourceUri] };
     return {
@@ -396,8 +535,6 @@ export class HivekuScm implements vscode.Disposable {
       decorations: {
         strikeThrough: kind === 'deleted',
         tooltip: `${kind} — ${rel}`,
-        light: { badge: letter } as vscode.SourceControlResourceDecorations,
-        dark: { badge: letter } as vscode.SourceControlResourceDecorations,
       },
     };
   }
@@ -440,6 +577,7 @@ export class HivekuScm implements vscode.Disposable {
       await fs.writeFile(abs, buf);
     }
     await this.refresh();
+    this.remoteContentChanged.fire(rel);
     vscode.window.showInformationMessage(`Discarded local changes to ${rel}.`);
   }
 
@@ -453,8 +591,8 @@ export class HivekuScm implements vscode.Disposable {
     }
   }
 
-  /** Commit current changes back to Hiveku's active branch. */
-  async commit(): Promise<void> {
+  /** Commit current changes back to Hiveku's active branch. Returns true when Hiveku state changed. */
+  async commit(): Promise<boolean> {
     let message = this.sc.inputBox.value.trim();
     if (!message) {
       // Asked here rather than refused: the status bar's change dot runs this
@@ -465,7 +603,7 @@ export class HivekuScm implements vscode.Disposable {
         placeHolder: 'e.g. Updated the pricing section on the Home page',
         validateInput: (v: string) => versionNameProblem(v),
       });
-      if (typed === undefined) return;
+      if (typed === undefined) return false;
       message = typed.trim();
     }
     // The server keeps a VS Code version name exactly as sent, so the plain-
@@ -473,7 +611,7 @@ export class HivekuScm implements vscode.Disposable {
     const nameProblem = versionNameProblem(message);
     if (nameProblem) {
       vscode.window.showWarningMessage(nameProblem);
-      return;
+      return false;
     }
     // ALWAYS refresh — never commit from a cached status map.
     //
@@ -488,14 +626,17 @@ export class HivekuScm implements vscode.Disposable {
     if (this.statuses.size === 0) {
       // Versions: "everything is already a version" only when Hiveku said so.
       const outcome = await this.promoteIfUncommitted(message);
-      if (outcome !== 'offered') vscode.window.showInformationMessage(nothingToSaveMessage(outcome));
-      return;
+      if (outcome !== 'offered') {
+        vscode.window.showInformationMessage(nothingToSaveMessage(outcome));
+        return false;
+      }
+      return true;
     }
 
     // "You're behind" guard. On main: base manifest vs project_files_status.
     // Off main: the recorded working-tree etag vs the live one.
     if (this.branch !== 'main') {
-      if (!(await this.confirmBranchNotMoved('Saving a version'))) return;
+      if (!(await this.confirmBranchNotMoved('Saving a version'))) return false;
     }
     if (this.branch === 'main') {
       const rs = await this.remoteStatus();
@@ -511,9 +652,9 @@ export class HivekuScm implements vscode.Disposable {
         );
         if (choice === 'Pull first') {
           await vscode.commands.executeCommand('hiveku.pull', this);
-          return;
+          return false;
         }
-        if (choice !== 'Save anyway') return;
+        if (choice !== 'Save anyway') return false;
       }
     }
 
@@ -541,7 +682,7 @@ export class HivekuScm implements vscode.Disposable {
       // branch's etag did not move, so the recorded one stays.
       if (this.branch === 'main') await this.captureBaseline().catch(() => undefined);
       await this.refresh();
-      return;
+      return false;
     }
     const commit = result.commit;
     this.log.appendLine(
@@ -556,9 +697,12 @@ export class HivekuScm implements vscode.Disposable {
     );
 
     // Local now matches Hiveku — reset the baseline so future behind-detection is accurate.
+    this.branchTreeCache = undefined;
     if (this.branch === 'main') await this.captureBaseline().catch(() => undefined);
     else await this.recordBranchEtag();
     await this.refresh();
+    this.remoteContentChanged.fire(undefined);
+    return true;
   }
 
   /**
@@ -631,7 +775,7 @@ export class HivekuScm implements vscode.Disposable {
    *         (builder_code_versions), in small per-batch-verified chunks,
    *   - verifies each batch/upload and reports the exact failed paths.
    */
-  async push(): Promise<void> {
+  async push(): Promise<boolean> {
     const client = await this.clientFactory();
 
     // Binary-aware diff — works on main AND branch, and includes images (the
@@ -665,13 +809,13 @@ export class HivekuScm implements vscode.Disposable {
 
     if (toSend.length === 0 && toDelete.length === 0) {
       vscode.window.showInformationMessage('Nothing to push — already in sync with Hiveku.');
-      return;
+      return false;
     }
 
     // Same "you're behind" guard as commit(): base manifest on main, the
     // working-tree etag off main.
     if (this.branch !== 'main') {
-      if (!(await this.confirmBranchNotMoved('Pushing'))) return;
+      if (!(await this.confirmBranchNotMoved('Pushing'))) return false;
     }
     if (this.branch === 'main') {
       const rs = await this.remoteStatus();
@@ -687,9 +831,9 @@ export class HivekuScm implements vscode.Disposable {
         );
         if (choice === 'Pull first') {
           await vscode.commands.executeCommand('hiveku.pull', this);
-          return;
+          return false;
         }
-        if (choice !== 'Push anyway') return;
+        if (choice !== 'Push anyway') return false;
       }
     }
 
@@ -710,7 +854,7 @@ export class HivekuScm implements vscode.Disposable {
         'Upload changes only',
         'Upload and delete',
       );
-      if (choice === undefined) return;
+      if (choice === undefined) return false;
       if (choice === 'Upload changes only') {
         this.log.appendLine(`[push] user declined ${toDelete.length} deletion(s); uploading changes only`);
         deletionsSkipped = true;
@@ -718,7 +862,7 @@ export class HivekuScm implements vscode.Disposable {
       }
       if (toSend.length === 0 && toDelete.length === 0) {
         vscode.window.showInformationMessage('Nothing to push — deletions were skipped.');
-        return;
+        return false;
       }
     }
 
@@ -859,13 +1003,14 @@ export class HivekuScm implements vscode.Disposable {
 
         // ── Deletions ─────────────────────────────────────────────────────────
         let cancelledDeletes = 0;
-        for (const p of toDelete) {
+        for (let idx = 0; idx < toDelete.length; idx++) {
+          const p = toDelete[idx];
           if (token.isCancellationRequested) {
-            cancelledDeletes = toDelete.length - deleted;
+            cancelledDeletes = toDelete.length - idx;
             this.log.appendLine(`[push] cancelled — ${cancelledDeletes} deletion(s) not applied`);
             break;
           }
-          progress.report({ message: `deleting ${deleted + 1} of ${toDelete.length}…` });
+          progress.report({ message: `deleting ${idx + 1} of ${toDelete.length}…` });
           try {
             await api.fileDelete(client, this.link.project_id, p, this.branch);
             deleted++;
@@ -929,7 +1074,12 @@ export class HivekuScm implements vscode.Disposable {
         },
       });
     }
+    this.branchTreeCache = undefined;
     await this.refresh();
+    if (saved > 0 || deleted > 0) {
+      this.remoteContentChanged.fire(undefined);
+    }
+    return saved > 0 || deleted > 0;
   }
 
   static async tryLoad(
