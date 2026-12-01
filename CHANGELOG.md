@@ -1,7 +1,7 @@
 # Changelog
 
 ## 0.91.106
-- **The visual editor's four reads no longer ask each time.** Claude Code in your project folders now runs site_editor_status, site_editor_mint_ids, site_editor_explain and site_editor_map_validate without a prompt. All four only read: whether a branch's editor index is ready, new element IDs for code your assistant is about to write, what one element is and why it cannot be edited, and whether the saved hiveku-editor map follows its rules. None of them saves or reserves anything. A folder set up earlier gains the four on its next start.
+- **The visual editor's four reads no longer ask each time.** Claude Code in your project folders now runs site_editor_status, site_editor_mint_ids, site_editor_explain and site_editor_map_validate without a prompt. All four only read: whether a branch's editor index is ready, new element IDs for code your assistant is about to write, what one element is and why it cannot be edited, and whether the saved hiveku-editor map follows its rules. None of them saves your work or reserves anything, though asking whether an index is ready can start a fresh index of that branch when the last save is newer. Account folders you already have pick up the four on "Hiveku: Refresh Setup", or on their next download or pull.
 
 ## 0.91.105
 - **WordPress writes that can change a live site at once always ask.** Claude Code in your project folders now asks first before wordpress_post_delete, wordpress_media_upload, wordpress_media_delete and wordpress_seo_meta_update, which can change a live WordPress site at once, and wordpress_wc_product_upsert and wordpress_wc_product_delete, which can change a live WooCommerce store at once, as the Claude Code and Codex plugins do.
