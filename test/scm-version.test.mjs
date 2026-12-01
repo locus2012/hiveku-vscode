@@ -136,20 +136,26 @@ describe('push: only a push that fully landed becomes a version', () => {
   test('a cancelled deletion saves no version and says so, even though its uploads landed', async () => {
     config.set('push.saveVersion', 'auto');
     const f = await folder({ 'src/a.ts': 'new' }, { branch: 'feat/x', last_tree_etag: 'e1' });
+    const cancelToken = { isCancellationRequested: false, onCancellationRequested() { return { dispose() {} }; } };
     const c = client(NEW_TOOLS, {
       project_vcs_checkout: tree('feat/x', [['src/a.ts', 'old'], ['src/gone.ts', 'x']], 'e1'),
       project_vcs_branches: branchesThen({ working_tree_etag: 'e1' }, { working_tree_etag: 'e1' }),
-      project_files_bulk_save: saved(1, 'e2'),
+      project_files_bulk_save: () => {
+        cancelToken.isCancellationRequested = true;
+        return saved(1, 'e2');
+      },
       project_file_delete: { data: { ok: true } },
       project_vcs_commit: { data: { id: 'v1', promoted: true } },
     });
     answers({ warning: (_m, _o, ...b) => (b.includes('Upload and delete') ? 'Upload and delete' : undefined) });
-    vscodeStub.window.withProgress = (_opts, task) => task({ report() {} }, { isCancellationRequested: true, onCancellationRequested() { return { dispose() {} }; } });
-    await scmFor(f, c).push();
+    vscodeStub.window.withProgress = (_opts, task) => task({ report() {} }, cancelToken);
+    const scm = scmFor(f, c);
+    await scm.push();
     assert.equal(c.seen.filter((s) => s.name === 'project_files_bulk_save').length, 1, 'the upload half ran');
     assert.equal(c.seen.filter((s) => s.name === 'project_file_delete').length, 0);
     assert.equal(commits(c).length, 0);
     assert.ok(calls.warnings.some((w) => /^Push cancelled — .*Not saved as a version\.$/.test(w[0])));
+    assert.equal(scm.link.last_tree_etag, 'e1', 'cancelled deletion must not advance branch etag');
   });
 
   test('a full push on Your site makes exactly one no-files version, as vscode', async () => {

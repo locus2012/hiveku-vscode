@@ -35,7 +35,12 @@ class Uri {
   }
   // A file URI carries fsPath, as HivekuScm and versionFlows read it.
   static file(p) { const u = new Uri('file', p); u.fsPath = p; return u; }
-  toString() { return `${this.scheme}:${this.path}`; }
+  static from({ scheme, path: p = '', query = '' }) {
+    const u = new Uri(scheme, p);
+    u.query = query;
+    return u;
+  }
+  toString() { return `${this.scheme}:${this.path}${this.query ? `?${this.query}` : ''}`; }
 }
 
 class FileSystemError extends Error {

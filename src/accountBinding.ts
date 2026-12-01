@@ -93,6 +93,15 @@ function code(err: unknown): string | undefined {
 
 /** Whose a folder says it is. Reads only, and never through a link. */
 export async function readFolderBinding(folder: string): Promise<FolderBinding> {
+  let folderStat;
+  try {
+    folderStat = await fs.lstat(folder);
+  } catch (err) {
+    return code(err) === 'ENOENT' || code(err) === 'ENOTDIR' ? { kind: 'none' } : { kind: 'unreadable' };
+  }
+  if (folderStat.isSymbolicLink()) return { kind: 'link' };
+  if (!folderStat.isDirectory()) return { kind: 'unreadable' };
+
   const dir = path.join(folder, BINDING_DIR);
   const file = path.join(dir, BINDING_FILE);
   let dirStat;
@@ -214,16 +223,25 @@ export class DesktopVolumeLockedError extends Error {
   }
 }
 
+export interface DesktopVolumeRecord {
+  folder: string;
+  /** True when `~/.hiveku/volumes/<id>.json` exists but is unreadable, corrupt, symlinked, or a future schema. */
+  unreadable?: true;
+}
+
 /**
  * Read-only check for a Hiveku Desktop encrypted volume record at
- * `<home>/.hiveku/volumes/<accountId>.json`. Returns the recorded mountpoint
- * folder when a valid record exists for `accountId` inside `accountsRoot`, or
- * `null` otherwise. Never follows symlinks.
+ * `<home>/.hiveku/volumes/<accountId>.json`.
+ *
+ * Fails CLOSED: whenever an entry exists at `<home>/.hiveku/volumes/<id>.json`,
+ * returns a record (marking `unreadable: true` if corrupt, symlinked, or a
+ * newer schema) so VS Code never creates an unencrypted plaintext sibling folder
+ * beside a locked Desktop volume. Never follows symlinks.
  */
 export async function findDesktopVolumeRecord(
   accountsRoot: string,
   accountId: string,
-): Promise<{ folder: string } | null> {
+): Promise<DesktopVolumeRecord | null> {
   const id = accountId.trim().toLowerCase();
   if (!isAccountUuid(id)) return null;
   const volumesDir = path.join(path.dirname(accountsRoot), MANAGED_VOLUMES_NAME);
@@ -239,23 +257,45 @@ export async function findDesktopVolumeRecord(
   let fileStat;
   try {
     fileStat = await fs.lstat(recordPath);
-  } catch {
-    return null;
+  } catch (err) {
+    if (code(err) === 'ENOENT') return null;
+    return { folder: recordPath, unreadable: true };
   }
-  if (fileStat.isSymbolicLink() || !fileStat.isFile() || fileStat.size > 64 * 1024) return null;
+  if (fileStat.isSymbolicLink() || !fileStat.isFile() || fileStat.size > 64 * 1024) {
+    return { folder: recordPath, unreadable: true };
+  }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(await fs.readFile(recordPath, 'utf8'));
   } catch {
-    return null;
+    return { folder: recordPath, unreadable: true };
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { folder: recordPath, unreadable: true };
+  }
   const rec = parsed as { v?: unknown; accountId?: unknown; folder?: unknown; bundle?: unknown };
-  if (rec.v !== 1 || typeof rec.accountId !== 'string' || rec.accountId.trim().toLowerCase() !== id) return null;
-  if (typeof rec.folder !== 'string' || !path.isAbsolute(rec.folder)) return null;
-  if (!isStrictlyInside(rec.folder, accountsRoot)) return null;
-  return { folder: rec.folder };
+  const safeFolder =
+    typeof rec.folder === 'string' && path.isAbsolute(rec.folder) && isStrictlyInside(rec.folder, accountsRoot)
+      ? rec.folder
+      : null;
+  if (rec.v !== 1 || typeof rec.accountId !== 'string' || rec.accountId.trim().toLowerCase() !== id || !safeFolder) {
+    return { folder: safeFolder ?? recordPath, unreadable: true };
+  }
+  // Refuse any symlink along the path from accountsRoot down to safeFolder.
+  const rel = path.relative(path.resolve(accountsRoot), path.resolve(safeFolder));
+  let cur = path.resolve(accountsRoot);
+  for (const seg of rel.split(path.sep).filter(Boolean)) {
+    cur = path.join(cur, seg);
+    try {
+      const st = await fs.lstat(cur);
+      if (st.isSymbolicLink()) return { folder: safeFolder, unreadable: true };
+    } catch (err) {
+      if (code(err) === 'ENOENT') break;
+      // EACCES on a locked mode-0000 mountpoint is expected while Desktop is closed.
+    }
+  }
+  return { folder: safeFolder };
 }
 
 /**
@@ -283,6 +323,7 @@ export async function findExistingAccountFolder(
   // Never fall back to an unmounted/empty mountpoint directory or a plaintext sibling.
   const desktopVolume = await findDesktopVolumeRecord(accountsRoot, accountId);
   if (desktopVolume) {
+    if (desktopVolume.unreadable) return null;
     const binding = await readFolderBinding(desktopVolume.folder);
     return binding.kind === 'bound' && binding.accountId === target ? desktopVolume.folder : null;
   }
@@ -361,9 +402,11 @@ export async function resolveAccountFolder(
   const targetId = account.accountId.trim().toLowerCase();
   const desktopVolume = await findDesktopVolumeRecord(accountsRoot, account.accountId);
   if (desktopVolume) {
-    const binding = await readFolderBinding(desktopVolume.folder);
-    if (binding.kind === 'bound' && binding.accountId === targetId) {
-      return { dir: desktopVolume.folder, created: 'existing' };
+    if (!desktopVolume.unreadable) {
+      const binding = await readFolderBinding(desktopVolume.folder);
+      if (binding.kind === 'bound' && binding.accountId === targetId) {
+        return { dir: desktopVolume.folder, created: 'existing' };
+      }
     }
     throw new DesktopVolumeLockedError(account.label || account.accountId, desktopVolume.folder);
   }

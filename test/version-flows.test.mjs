@@ -147,8 +147,8 @@ describe('D2: a push that fully landed becomes one version', () => {
     assert.equal(r, 'declined');
     assert.equal(c.seen.filter((s) => s.name === 'project_vcs_commit').length, 0);
     const said = calls.infos.at(-1)[0];
-    assert.match(said, /^Pushed, not saved as a version yet\. Save one any time with Hiveku: Save a Version; publishing Your site to production also saves it first\.$/);
-    assert.doesNotMatch(said, /automatically|quiet minutes/, 'no promise of a sweeper that is not scheduled');
+    assert.match(said, /^Pushed, not saved as a version yet\. Save one any time with Hiveku: Save a Version\.$/);
+    assert.doesNotMatch(said, /automatically|quiet minutes|publishing/, 'no promise of a sweeper or deploy from VS Code');
   });
 
   test('on a branch the not-a-version line does not mention publishing Your site', async () => {

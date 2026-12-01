@@ -524,7 +524,7 @@ test('the notice says plainly what went and what stayed, in plain words', async 
   assert.equal(
     notice,
     'You no longer have access to Northwind: the account was closed. Removed from this computer: its folder ' +
-      '~/Hiveku-Accounts/northwind-a0a0a0a0 (with its downloaded sites, data, .env and .mcp.json) and its saved key. ' +
+      '~/Hiveku-Accounts/northwind-a0a0a0a0 (with its downloaded sites) and its saved key. ' +
       'Left in place: ~/Hiveku-Accounts/northwind-a0a0a0a0-2 (the Hiveku app made it and removes it itself).',
   );
   assert.doesNotMatch(notice, /[\u2014\u2013]|Claude|Anthropic|OpenAI|Cloudflare|Render|Supabase/);
@@ -650,3 +650,48 @@ for (const [name, answer, timeoutMs] of [
     assert.ok(e.route.count() >= 1);
   });
 }
+
+test('C1 & C3: Desktop markers, Desktop volume records, and symlinked roots refuse deletion', async (t) => {
+  // 1) Folder containing Desktop-exclusive .hiveku/mcp-headers.json is protected.
+  const w1 = await world(t);
+  const f1 = await plantAccountFolder(path.join(w1.root, 'northwind-a0a0a0a0'), { accountId: A });
+  await writeFile(path.join(f1, '.hiveku', 'mcp-headers.json'), '{}');
+  const r1 = await off.checkRemovable(f1, ctxFor(w1));
+  assert.deepEqual(r1, { ok: false, why: 'holds_other_tool' });
+
+  // 2) Folder containing a Desktop branch copy (.hiveku/ref.json) is protected.
+  const w2 = await world(t);
+  const f2 = await plantAccountFolder(path.join(w2.root, 'northwind-a0a0a0a0'), { accountId: A });
+  await writeFile(path.join(f2, 'sites', 'main-site', '.hiveku', 'ref.json'), '{"v":1}');
+  const r2 = await off.checkRemovable(f2, ctxFor(w2));
+  assert.deepEqual(r2, { ok: false, why: 'holds_other_tool' });
+
+  // 3) Account with a Desktop encrypted volume record at <parent>/volumes/<id>.json is protected.
+  const w3 = await world(t);
+  const root3 = path.join(w3.home, '.hiveku', 'accounts');
+  await mkdir(root3, { recursive: true });
+  await mkdir(path.join(w3.home, '.hiveku', 'volumes'), { recursive: true });
+  const f3 = await plantAccountFolder(path.join(root3, 'northwind-a0a0a0a0'), { accountId: A });
+  await writeFile(
+    path.join(w3.home, '.hiveku', 'volumes', `${A}.json`),
+    JSON.stringify({ v: 1, accountId: A, folder: f3 }),
+  );
+  const r3 = await off.checkRemovable(f3, { accountId: A, root: root3, otherAccountFolders: [], home: w3.home });
+  assert.deepEqual(r3, { ok: false, why: 'desktop' });
+
+  // 4) Symlinked accounts root refuses deletion instead of following into outside target.
+  const w4 = await world(t);
+  const targetDir = path.join(w4.outside, 'real-accounts');
+  const victim = await plantAccountFolder(path.join(targetDir, 'northwind-a0a0a0a0'), { accountId: A });
+  const symRoot = path.join(w4.home, '.hiveku', 'accounts');
+  await mkdir(path.dirname(symRoot), { recursive: true });
+  await symlink(targetDir, symRoot);
+  const r4 = await off.checkRemovable(path.join(symRoot, 'northwind-a0a0a0a0'), {
+    accountId: A,
+    root: symRoot,
+    otherAccountFolders: [],
+    home: w4.home,
+  });
+  assert.deepEqual(r4, { ok: false, why: 'link' });
+  assert.equal(await exists(victim), true);
+});

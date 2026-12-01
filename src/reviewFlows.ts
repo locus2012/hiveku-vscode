@@ -32,9 +32,9 @@ import { plainErrorMessage, routeErrorOf } from './versions';
 type Log = { appendLine(line: string): void };
 type Client = Pick<HivekuMcpClient, 'callToolJson'>;
 
-export const RESOLVE_IN_DASHBOARD = 'Resolve in the dashboard';
+export const RESOLVE_IN_DASHBOARD = 'Resolve in Hiveku';
 export const RESOLVE_HERE = 'Resolve here';
-export const OPEN_IN_DASHBOARD = 'Open in the dashboard';
+export const OPEN_IN_DASHBOARD = 'Open in Hiveku';
 export const MERGE_AGAIN = 'Merge again';
 export const RESTORE_BRANCH = 'Restore branch';
 export const OPEN_PULL_REQUEST = 'Open a pull request';
@@ -160,7 +160,7 @@ export function conflictRefusalMessage(refusal: { paths: string[]; resolve: Reso
   }
   return (
     `${head} Decide each file: keep the branch's version, use ${branchWords(refusal.resolve.parent)}'s, ` +
-    'or edit the final text in the dashboard. Editing the file on the branch and saving a version does not clear a conflict.'
+    'or edit the final text in Hiveku. Editing the file on the branch and saving a version does not clear a conflict.'
   );
 }
 
@@ -173,7 +173,7 @@ export function directMergeRefusal(err: unknown): string | null {
   if (routeErrorOf(err)?.code !== 'pull_request_required') return null;
   return (
     'This site requires an approval before changes go into Your site, so they cannot be merged into it directly. ' +
-    'Open a pull request from this branch and ask a person on your team to approve it in the Hiveku dashboard; ' +
+    'Open a pull request from this branch and ask a person on your team to approve it in Hiveku; ' +
     'it can be merged once approved. Nothing was merged.'
   );
 }
@@ -221,7 +221,7 @@ function numbers(list: number[]): string {
  */
 export function pullRequestListDetail(pr: api.PullRequest): string | undefined {
   const parts: string[] = [];
-  if (pr.target_branch === 'main') parts.push('Merging this changes the live project');
+  if (pr.target_branch === 'main') parts.push('Merging this updates main');
   if (pr.mergeable_state === 'conflicts') parts.push(`Conflicts with ${branchWords(pr.target_branch)}`);
   const others = Array.isArray(pr.conflicts_with) ? pr.conflicts_with.filter((n) => Number.isInteger(n)) : [];
   if (others.length > 0) parts.push(`conflicts with ${numbers(others)}`);
@@ -260,40 +260,6 @@ export function checksChoice(checks: api.ReviewChecks | null | undefined): { lab
 export function checksMessage(checks: api.ReviewChecks): string {
   const runs = checks.runs.map((run) => `${run.status === 'passed' ? 'Passed' : run.status === 'failed' ? 'Failed' : 'Warning'}: ${run.summary}`);
   return runs.length ? runs.join('\n') : 'No answer yet: the build and the site\'s checks are running on the branch.';
-}
-
-const PREVIEW_REASON_WORDS: Record<NonNullable<api.ReviewPreview['reason']>, string> = {
-  live_data:
-    "none is started for it: the site's development settings hold a database or keys a preview must not get (the review's page says which, and what would change it)",
-  site_cap: 'none started yet: the site already runs as many previews as pull requests may start',
-  account_cap: 'none started yet: your sites already run as many previews as pull requests may start',
-  failed: 'the preview did not start; it is tried again later and when the branch changes',
-  idle: 'stopped after an hour unused; it starts again when the branch changes',
-};
-
-/**
- * What a pull request's preview says, for its choice in the actions list, and
- * what choosing it does: open it when it serves, look again while it starts,
- * else open the review's page (why none runs is in the description). Null when
- * nothing is known.
- */
-const HTTPS_URL_RE = /^https:\/\/[^\s\u0000-\u001f\u007f]+$/;
-
-export function previewChoice(
-  preview: api.ReviewPreview | null | undefined,
-): { label: string; description: string; act: 'preview' | 'refresh' | 'dashboard'; url: string | null } | null {
-  if (!preview) return null;
-  if (preview.state === 'live' && preview.url && HTTPS_URL_RE.test(preview.url)) {
-    return {
-      label: '$(globe) Open the preview',
-      description: preview.started_for === 'review' ? 'started for this pull request' : 'a preview of its branch',
-      act: 'preview',
-      url: preview.url,
-    };
-  }
-  if (preview.state === 'starting') return { label: '$(sync~spin) Preview starting', description: 'opens here once it is ready', act: 'refresh', url: null };
-  if (preview.reason) return { label: '$(info) No preview running', description: PREVIEW_REASON_WORDS[preview.reason] ?? '', act: 'dashboard', url: null };
-  return null;
 }
 
 /**
@@ -371,7 +337,7 @@ export function choicesFor(conflict: api.BranchConflict, parent: string): Choice
   if (conflict.kind === 'conflict' || conflict.kind === 'delete') {
     items.push({ label: 'Compare the two versions', description: 'then choose', action: 'compare' });
   }
-  items.push({ label: 'Leave it for the dashboard', description: 'to edit the final text there', action: 'leave' });
+  items.push({ label: 'Leave it for Hiveku', description: 'to edit the final text there', action: 'leave' });
   return items;
 }
 
@@ -445,7 +411,7 @@ export async function resolveConflictsHere(ctx: ResolveHereContext): Promise<Res
       detail:
         `${lines.join('\n')}\n\n` +
         `This saves one version on "${branch}". ${branchWords(against)} changes only when the pull request merges.` +
-        (left > 0 ? ` ${left} file${left === 1 ? ' is' : 's are'} left for the dashboard.` : ''),
+        (left > 0 ? ` ${left} file${left === 1 ? ' is' : 's are'} left for Hiveku.` : ''),
     },
     'Resolve',
   );

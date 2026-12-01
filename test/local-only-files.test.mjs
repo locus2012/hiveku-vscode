@@ -12,9 +12,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { loadOut } from './helpers/load.mjs';
 
-const { walkFiles, isIgnoredPath, materializeTree, writeBaseManifest, readProjectLink } = loadOut('workspace');
+const { walkFiles, isIgnoredPath, materializeTree, writeBaseManifest, readProjectLink, readFileForCommit, storedHashOf } = loadOut('workspace');
 
-test('isIgnoredPath: skipped names (case-insensitive), secret .env* files, and Desktop local files', () => {
+test('isIgnoredPath: skipped names (case-insensitive), secret .env* files, root-only build/dist/out, and Desktop local files', () => {
   for (const p of [
     '.env',
     '.envrc',
@@ -29,13 +29,46 @@ test('isIgnoredPath: skipped names (case-insensitive), secret .env* files, and D
     '.hiveku-manifest.json',
     'AGENTS.md',
     'agents.md',
+    'CLAUDE.md',
+    'CLAUDE.local.md',
     'skills/system/run-workflow/SKILL.md',
     'dist/app.js',
+    'build/output.js',
+    'out/index.html',
+    'hiveku-data/crm.json',
   ]) {
     assert.equal(isIgnoredPath(p), true, p);
   }
-  for (const p of ['src/app/page.tsx', '.env.example', '.env.sample', '.env.template', '.env.md', '.env.d.ts', 'docs/env.md', 'public/.well-known/x.txt']) {
+  for (const p of [
+    'src/app/page.tsx',
+    'src/app/build/page.tsx',
+    'src/components/out/Panel.tsx',
+    'src/lib/dist/format.ts',
+    'docs/CLAUDE.md',
+    '.env.example',
+    '.env.sample',
+    '.env.template',
+    '.env.md',
+    '.env.d.ts',
+    'docs/env.md',
+    'public/.well-known/x.txt',
+  ]) {
     assert.equal(isIgnoredPath(p), false, p);
+  }
+});
+
+test('H4: readFileForCommit and storedHashOf classify NUL-byte buffers as binary base64', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'hiveku-bin-nul-'));
+  try {
+    // Valid UTF-8 containing a NUL byte (0x00): must be encoded as base64, never utf-8.
+    const nulBuf = Buffer.from([0x41, 0x00, 0x42]);
+    await fs.writeFile(path.join(root, 'data.bin'), nulBuf);
+    const cf = await readFileForCommit(root, 'data.bin');
+    assert.equal(cf.encoding, 'base64');
+    assert.equal(cf.content, nulBuf.toString('base64'));
+    assert.equal(storedHashOf(nulBuf).encoding, 'base64');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
   }
 });
 

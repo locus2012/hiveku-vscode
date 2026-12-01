@@ -47,7 +47,13 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { EXTENSION_BINDER, DESKTOP_BINDER, readFolderBinding, type FolderBinding } from './accountBinding';
+import {
+  EXTENSION_BINDER,
+  DESKTOP_BINDER,
+  findDesktopVolumeRecord,
+  readFolderBinding,
+  type FolderBinding,
+} from './accountBinding';
 import type { RemovalReason } from './keyStanding';
 
 export type KeptWhy =
@@ -160,8 +166,8 @@ const NEVER_BOUND: ReadonlySet<string> = new Set(['node_modules', '.git']);
 const MOST_FOLDERS = 200_000;
 
 /** The account a site folder's .hiveku/project.json names, 'unreadable', or null for none. */
-async function siteAccountAt(dir: string): Promise<string | null | 'unreadable'> {
-  const file = path.join(dir, '.hiveku', 'project.json');
+async function siteAccountAt(dir: string, metaDirName = '.hiveku'): Promise<string | null | 'unreadable'> {
+  const file = path.join(dir, metaDirName, 'project.json');
   let stat;
   try {
     stat = await fs.lstat(file);
@@ -177,12 +183,28 @@ async function siteAccountAt(dir: string): Promise<string | null | 'unreadable'>
   }
 }
 
+/** Desktop-exclusive marker files inside `.hiveku/` that VS Code never writes. */
+const DESKTOP_META_MARKERS = ['mcp-headers.json', 'ref.json'] as const;
+
+async function hasDesktopMarkerAt(dir: string, metaDirName = '.hiveku'): Promise<'yes' | 'no' | 'unreadable'> {
+  for (const marker of DESKTOP_META_MARKERS) {
+    try {
+      await fs.lstat(path.join(dir, metaDirName, marker));
+      return 'yes';
+    } catch (err) {
+      if (code(err) !== 'ENOENT' && code(err) !== 'ENOTDIR') return 'unreadable';
+    }
+  }
+  return 'no';
+}
+
 /**
  * Whether a folder holds anything of another account or another Hiveku tool: a
  * binding below it naming another account (or one that cannot be read, or sits
  * behind a link), the account's own folder the Hiveku app or another Hiveku tool
- * bound, or a site linked to another account. Looks all the way down; reads
- * only; never follows a link.
+ * bound, a Desktop-exclusive `.hiveku/` marker (`mcp-headers.json` / `ref.json`),
+ * or a site linked to another account. Looks all the way down; reads only; never
+ * follows a link.
  */
 export async function otherAccountInside(
   folder: string,
@@ -204,7 +226,8 @@ export async function otherAccountInside(
         return 'not_read_through';
       }
       for (const entry of entries) {
-        if (entry.name === '.hiveku') {
+        const entryName = FOLD_CASE ? entry.name.toLowerCase() : entry.name;
+        if (entryName === '.hiveku') {
           if (depth > 0) {
             const binding: FolderBinding = await readFolderBinding(dir);
             if (binding.kind === 'link' || binding.kind === 'unreadable') return 'holds_other_account';
@@ -212,10 +235,13 @@ export async function otherAccountInside(
             // The account's own folder that the Hiveku app or another Hiveku tool bound: that tool removes its own.
             if (binding.kind === 'bound' && binding.boundBy !== EXTENSION_BINDER) return 'holds_other_tool';
           }
-          const site = await siteAccountAt(dir);
+          const desktopMarker = await hasDesktopMarkerAt(dir, entry.name);
+          if (desktopMarker === 'yes') return 'holds_other_tool';
+          if (desktopMarker === 'unreadable') return 'not_read_through';
+          const site = await siteAccountAt(dir, entry.name);
           if (site === 'unreadable') return 'not_read_through';
           if (site !== null && site !== mine) return 'holds_other_account';
-        } else if (entry.isDirectory() && !NEVER_BOUND.has(entry.name)) {
+        } else if (entry.isDirectory() && !NEVER_BOUND.has(entryName)) {
           below.push(path.join(dir, entry.name));
         }
       }
@@ -248,6 +274,24 @@ export async function checkRemovable(
   const root = path.resolve(ctx.root);
   if (samePath(folder, root)) return { ok: false, why: 'is_root' };
   if (!isStrictlyInside(folder, root)) return { ok: false, why: 'outside_root' };
+
+  // Refuse symlinked `~/.hiveku` or `~/.hiveku/accounts` roots so deleting never escapes.
+  const rootParent = path.dirname(root);
+  if (rootParent && rootParent !== root) {
+    const parentStat = await fs.lstat(rootParent).catch(() => null);
+    if (!parentStat) return { ok: false, why: 'not_read_through' };
+    if (parentStat.isSymbolicLink()) return { ok: false, why: 'link' };
+    if (!parentStat.isDirectory()) return { ok: false, why: 'not_read_through' };
+  }
+  const rootStat = await fs.lstat(root).catch(() => null);
+  if (!rootStat) return { ok: false, why: 'not_read_through' };
+  if (rootStat.isSymbolicLink()) return { ok: false, why: 'link' };
+  if (!rootStat.isDirectory()) return { ok: false, why: 'not_read_through' };
+
+  // Never touch a folder when Hiveku Desktop owns an encrypted volume for this account.
+  if (await findDesktopVolumeRecord(root, ctx.accountId)) {
+    return { ok: false, why: 'desktop' };
+  }
 
   let stat;
   try {
@@ -292,8 +336,13 @@ export async function checkRemovable(
 
 /** Folders directly under the root (never through a link) whose binding names the account. */
 async function boundUnderRoot(root: string, accountId: string): Promise<string[]> {
+  const rootParent = path.dirname(root);
+  if (rootParent && rootParent !== root) {
+    const parentStat = await fs.lstat(rootParent).catch(() => null);
+    if (!parentStat || parentStat.isSymbolicLink() || !parentStat.isDirectory()) return [];
+  }
   const rootStat = await fs.lstat(root).catch(() => null);
-  if (!rootStat) return [];
+  if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) return [];
   let entries;
   try {
     entries = await fs.readdir(root, { withFileTypes: true });
@@ -491,9 +540,9 @@ const KEPT_WORDS: Record<KeptWhy, string> = {
   other_account: 'it belongs to another account',
   unreadable_mark: 'its Hiveku file could not be read',
   link: 'it is a link, and links are never followed',
-  outside_root: 'it is outside your Hiveku root folder',
-  no_root: 'no Hiveku root folder is set',
-  is_root: 'it is your Hiveku root folder',
+  outside_root: 'it is outside ~/.hiveku/accounts',
+  no_root: 'no Hiveku accounts folder is configured',
+  is_root: 'it is your Hiveku accounts folder',
   home: 'it is your home folder',
   other_account_folder: 'it is part of another account\'s folder',
   holds_other_account: 'it holds a folder of another account',
@@ -521,8 +570,8 @@ function list(items: string[]): string {
 export function removalNotice(r: RemovalResult, home: string): string {
   const name = r.label || 'this account';
   const went: string[] = [];
-  if (r.removed.length === 1) went.push(`its folder ${shownPath(r.removed[0], home)} (with its downloaded sites, data, .env and .mcp.json)`);
-  else if (r.removed.length > 1) went.push(`its folders ${list(r.removed.map((f) => shownPath(f, home)))} (with their downloaded sites, data, .env and .mcp.json)`);
+  if (r.removed.length === 1) went.push(`its folder ${shownPath(r.removed[0], home)} (with its downloaded sites)`);
+  else if (r.removed.length > 1) went.push(`its folders ${list(r.removed.map((f) => shownPath(f, home)))} (with their downloaded sites)`);
   if (r.keyRemoved) went.push('its saved key');
   const parts = [`You no longer have access to ${name}: ${REASON_WORDS[r.reason]}.`];
   parts.push(went.length ? `Removed from this computer: ${list(went)}.` : 'Nothing of it was removed from this computer.');

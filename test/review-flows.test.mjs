@@ -100,7 +100,7 @@ describe('a refused pull request merge', () => {
   test('the conflict sentence names the files and the way out, never the dead end or a tool', () => {
     const msg = flows.conflictRefusalMessage({ paths: ['index.html', 'about.html'], resolve: { branch: 'feature-b', parent: 'main' } });
     assert.match(msg, /^Nothing was merged: 2 files conflict \(index\.html, about\.html\)\./);
-    assert.match(msg, /keep the branch's version, use Your site's, or edit the final text in the dashboard/);
+    assert.match(msg, /keep the branch's version, use Your site's, or edit the final text in Hiveku/);
     assert.match(msg, /Editing the file on the branch and saving a version does not clear a conflict/);
     assert.doesNotMatch(msg, /project_vcs_|\/api\/|save a version, then merge again/);
     // NEGATIVE CONTROL: the old sentence is what this replaces.
@@ -166,7 +166,7 @@ describe('resolving conflicts here', () => {
     });
     const compared = [];
     script({
-      picks: ["Keep this branch's version", 'Compare the two versions', "Use Your site's version", 'Leave it for the dashboard'],
+      picks: ["Keep this branch's version", 'Compare the two versions', "Use Your site's version", 'Leave it for Hiveku'],
       warning: 'Resolve',
     });
     const out = await flows.resolveConflictsHere(ctx(client, compared));
@@ -188,14 +188,14 @@ describe('resolving conflicts here', () => {
     assert.match(opts.detail, /index\.html: keep this branch's version/);
     assert.match(opts.detail, /about\.html: use Your site's version/);
     assert.match(opts.detail, /Your site changes only when the pull request merges/);
-    assert.match(opts.detail, /1 file is left for the dashboard/);
+    assert.match(opts.detail, /1 file is left for Hiveku/);
   });
 
   test('Escape, a closed confirmation, or leaving every file sends nothing', async () => {
     for (const run of [
       { picks: [], warning: 'Resolve', expect: 'cancelled' },
       { picks: ["Keep this branch's version", "Use Your site's version", "Keep this branch's version"], warning: undefined, expect: 'cancelled' },
-      { picks: ['Leave it for the dashboard', 'Leave it for the dashboard', 'Leave it for the dashboard'], warning: 'Resolve', expect: 'left_for_dashboard' },
+      { picks: ['Leave it for Hiveku', 'Leave it for Hiveku', 'Leave it for Hiveku'], warning: 'Resolve', expect: 'left_for_dashboard' },
     ]) {
       resetCalls();
       const client = fakeClient({ project_vcs_conflicts: CONFLICTS });
@@ -216,7 +216,7 @@ describe('resolving conflicts here', () => {
   test('a refusal says nothing changed only when the route said so; no answer may have saved it', async () => {
     const changed = refusal(409, { error: 'the parent changed', code: 'parent_changed', paths: ['index.html'] }, 'project_vcs_resolve');
     let client = fakeClient({ project_vcs_conflicts: CONFLICTS, project_vcs_resolve: changed });
-    script({ picks: ["Keep this branch's version", 'Leave it for the dashboard', 'Leave it for the dashboard'], warning: 'Resolve' });
+    script({ picks: ["Keep this branch's version", 'Leave it for Hiveku', 'Leave it for Hiveku'], warning: 'Resolve' });
     let out = await flows.resolveConflictsHere(ctx(client));
     assert.equal(out.kind, 'refused');
     assert.equal(out.again, true);
@@ -224,7 +224,7 @@ describe('resolving conflicts here', () => {
 
     resetCalls();
     client = fakeClient({ project_vcs_conflicts: CONFLICTS, project_vcs_resolve: new Error('Tool project_vcs_resolve failed: request timed out') });
-    script({ picks: ["Keep this branch's version", 'Leave it for the dashboard', 'Leave it for the dashboard'], warning: 'Resolve' });
+    script({ picks: ["Keep this branch's version", 'Leave it for Hiveku', 'Leave it for Hiveku'], warning: 'Resolve' });
     out = await flows.resolveConflictsHere(ctx(client));
     assert.equal(out.kind, 'refused');
     assert.match(out.message, /may or may not have been saved/);
@@ -234,10 +234,10 @@ describe('resolving conflicts here', () => {
   test('the choices for each kind: no keep without a parent hash, no compare for a binary file', () => {
     const labels = (c) => flows.choicesFor(c, 'main').map((i) => i.label);
     assert.deepEqual(labels({ path: 'a', kind: 'conflict', parent_hash: 'p' }), [
-      "Keep this branch's version", "Use Your site's version", 'Compare the two versions', 'Leave it for the dashboard',
+      "Keep this branch's version", "Use Your site's version", 'Compare the two versions', 'Leave it for Hiveku',
     ]);
-    assert.deepEqual(labels({ path: 'a', kind: 'binary', parent_hash: 'p' }), ["Keep this branch's version", "Use Your site's version", 'Leave it for the dashboard']);
-    assert.deepEqual(labels({ path: 'a', kind: 'conflict' }), ["Use Your site's version", 'Compare the two versions', 'Leave it for the dashboard']);
+    assert.deepEqual(labels({ path: 'a', kind: 'binary', parent_hash: 'p' }), ["Keep this branch's version", "Use Your site's version", 'Leave it for Hiveku']);
+    assert.deepEqual(labels({ path: 'a', kind: 'conflict' }), ["Use Your site's version", 'Compare the two versions', 'Leave it for Hiveku']);
     assert.deepEqual(flows.choicesFor({ path: 'a', kind: 'conflict', parent_hash: 'p' }, 'release').map((i) => i.label)[1], 'Use "release"\'s version');
     assert.match(flows.choicesFor({ path: 'a', kind: 'delete', parent_hash: null }, 'main')[0].description, /deletion/);
   });
@@ -294,10 +294,10 @@ describe('own changes and mergeability (builder #955, MCP #177)', () => {
     const row = (extra) => ({ number: 7, title: 't', source_branch: 'feature/x', target_branch: 'main', status: 'open', ...extra });
     assert.equal(
       flows.pullRequestListDetail(row({ mergeable_state: 'conflicts', conflicts_with: [3, 5] })),
-      'Merging this changes the live project · Conflicts with Your site · conflicts with #3 and #5',
+      'Merging this updates main · Conflicts with Your site · conflicts with #3 and #5',
     );
-    assert.equal(flows.pullRequestListDetail(row({ mergeable_state: 'clean', conflicts_with: [9] })), 'Merging this changes the live project · conflicts with #9');
-    assert.equal(flows.pullRequestListDetail(row({ mergeable_state: 'unknown', conflicts_with: [] })), 'Merging this changes the live project');
+    assert.equal(flows.pullRequestListDetail(row({ mergeable_state: 'clean', conflicts_with: [9] })), 'Merging this updates main · conflicts with #9');
+    assert.equal(flows.pullRequestListDetail(row({ mergeable_state: 'unknown', conflicts_with: [] })), 'Merging this updates main');
     assert.equal(flows.pullRequestListDetail(row({ target_branch: 'release', mergeable_state: 'conflicts' })), 'Conflicts with "release"');
     assert.equal(flows.pullRequestListDetail(row({ target_branch: 'release' })), undefined);
   });
@@ -334,27 +334,6 @@ describe('own changes and mergeability (builder #955, MCP #177)', () => {
     });
     assert.equal(flows.checksMessage(failed), 'Passed: It builds.\nFailed: The tests failed: expected 2 to be 3.');
     assert.match(flows.checksMessage({ state: 'running', current: true, session_id: 's', runs: [] }), /No answer yet/);
-  });
-
-  test("an open pull request's preview: open it, look again while it starts, else why none runs", () => {
-    assert.equal(flows.previewChoice(null), null);
-    assert.equal(flows.previewChoice({ state: 'none', url: null, started_for: null, reason: null }), null);
-    assert.deepEqual(flows.previewChoice({ state: 'live', url: 'https://hvk-br-a.preview.hiveku.com', started_for: 'review', reason: null }), {
-      label: '$(globe) Open the preview',
-      description: 'started for this pull request',
-      act: 'preview',
-      url: 'https://hvk-br-a.preview.hiveku.com',
-    });
-    assert.equal(flows.previewChoice({ state: 'live', url: 'https://x', started_for: 'person', reason: null }).description, 'a preview of its branch');
-    assert.equal(flows.previewChoice({ state: 'starting', url: 'https://x', started_for: 'review', reason: null }).act, 'refresh');
-    const liveData = flows.previewChoice({ state: 'none', url: null, started_for: null, reason: 'live_data', withheld: ['DATABASE_URL'] });
-    assert.equal(liveData.act, 'dashboard');
-    assert.match(liveData.description, /hold a database or keys a preview must not get \(the review's page says which, and what would change it\)/);
-    // Never "test keys" for every case: most keys have no test mode.
-    assert.doesNotMatch(liveData.description, /test keys/);
-    for (const reason of ['site_cap', 'account_cap', 'failed', 'idle']) {
-      assert.ok(flows.previewChoice({ state: 'none', url: null, started_for: null, reason }).description.length > 10, reason);
-    }
   });
 });
 

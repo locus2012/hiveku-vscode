@@ -44,11 +44,14 @@ import { HivekuTreeProvider, type ProjectNode } from './tree';
 import { ConnectFlow } from './connect';
 import { registerFileHistory } from './timeline';
 import { pullEnv, pushEnv } from './env';
-import { isExternalProject } from './projectKind';
+import { hasLocalCode } from './projectKind';
 import {
   buildManifest,
   captureBaseline,
+  isCdnServableAssetPath,
   materializeTree,
+  safeProjectTarget,
+  walkFiles,
   writeProjectLink,
   readProjectLink,
   readBaseManifest,
@@ -70,7 +73,6 @@ import {
   mergeableNote,
   checksChoice,
   checksMessage,
-  previewChoice,
   offerRestoreArchivedBranch,
   prMergeRefusal,
   pullRequestListDetail,
@@ -89,9 +91,38 @@ let treeView: vscode.TreeView<unknown>;
 let connect: ConnectFlow;
 let extensionContext: vscode.ExtensionContext;
 const scms = new Map<string, HivekuScm>();
+const scmListeners = new Map<string, vscode.Disposable[]>();
 const loadingScms = new Set<string>();
 const downloadsInFlight = new Set<string>();
-const HTTPS_URL_RE = /^https:\/\/[^\s\u0000-\u001f\u007f]+$/;
+const FOLD_CASE = process.platform === 'darwin' || process.platform === 'win32';
+
+function activeScmForStatusBar(): HivekuScm | undefined {
+  if (scms.size === 0) return undefined;
+  if (scms.size === 1) return [...scms.values()][0];
+  const activeUri = vscode.window.activeTextEditor?.document.uri;
+  if (activeUri) {
+    const folder = vscode.workspace.getWorkspaceFolder(activeUri);
+    if (folder) {
+      const hit = scms.get(folder.uri.fsPath);
+      if (hit) return hit;
+    }
+  }
+  return undefined;
+}
+
+function validateBranchName(raw: string): string | undefined {
+  const name = raw.trim();
+  if (!name) return 'A branch name is required';
+  if (name === 'main') return 'Cannot be main';
+  if (!/^[A-Za-z0-9._/-]+$/.test(name)) return 'Letters, numbers, and . _ / - only';
+  if (name.startsWith('-') || name.startsWith('/') || name.endsWith('/') || name.endsWith('.') || name.endsWith('.lock')) {
+    return 'Invalid branch name';
+  }
+  if (name.includes('..') || name.includes('//') || name.split('/').some((seg) => !seg || seg === '.' || seg.startsWith('.'))) {
+    return 'Invalid branch name';
+  }
+  return undefined;
+}
 
 function accountsRoot(): string {
   return managedAccountsRoot(os.homedir());
@@ -129,10 +160,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   versionIndicator = new VersionIndicator(
     clientForAccount,
-    () => (scms.size === 1 ? [...scms.values()][0] : undefined),
+    () => activeScmForStatusBar(),
     log,
   );
-  context.subscriptions.push(versionIndicator, versionIndicator.onDidChange(() => refreshStatusBar()));
+  context.subscriptions.push(
+    versionIndicator,
+    versionIndicator.onDidChange(() => refreshStatusBar()),
+    vscode.window.onDidChangeActiveTextEditor(() => refreshStatusBar()),
+  );
 
   // Offboarding O8a: when Hiveku refuses a stored account's key, ask the website
   // why; remove the account from this computer only on two removal answers,
@@ -172,6 +207,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('hiveku.commit', () =>
       withScm(async (s) => {
         await s.commit();
+        diffCache.clear();
         await versionIndicator?.refreshNow(s);
       }, true),
     ),
@@ -196,10 +232,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('hiveku.pushLocal', () =>
       withScm(async (s) => {
         await s.push();
+        diffCache.clear();
         await versionIndicator?.refreshNow(s);
       }, true),
     ),
-    vscode.commands.registerCommand('hiveku.pull', () => withScm((s) => pull(s), true)),
+    vscode.commands.registerCommand('hiveku.pull', (target?: HivekuScm) =>
+      target ? pull(target) : withScm((s) => pull(s), true),
+    ),
     vscode.commands.registerCommand('hiveku.checkRemote', () => withScm((s) => checkRemote(s))),
     vscode.commands.registerCommand('hiveku.showHistory', () => withScm((s) => showHistory(s))),
     vscode.commands.registerCommand('hiveku.revert', () => withScm((s) => revert(s), true)),
@@ -209,7 +248,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('hiveku.compare', () => withScm((s) => compare(s))),
     vscode.commands.registerCommand('hiveku.merge', () => withScm((s) => merge(s), true)),
     vscode.commands.registerCommand('hiveku.pullRequests', () => withScm((s) => pullRequests(s), true)),
-    vscode.commands.registerCommand('hiveku.stash', () => withScm((s) => stashPending(s), true)),
     vscode.commands.registerCommand('hiveku.prune', () => withScm((s) => prune(s), true)),
     vscode.commands.registerCommand('hiveku.pullEnv', () => withScm((s) => pullEnv(s, clientForAccount), true)),
     vscode.commands.registerCommand('hiveku.pushEnv', () => withScm((s) => pushEnv(s, clientForAccount), true)),
@@ -276,18 +314,27 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   });
 }
 
+function disposeScmEntry(key: string): void {
+  const existing = scms.get(key);
+  if (existing) {
+    existing.dispose();
+    scms.delete(key);
+  }
+  const listeners = scmListeners.get(key);
+  if (listeners) {
+    for (const d of listeners) d.dispose();
+    scmListeners.delete(key);
+  }
+}
+
 export function deactivate(): void {
-  for (const s of scms.values()) s.dispose();
-  scms.clear();
+  for (const key of [...scms.keys()]) disposeScmEntry(key);
 }
 
 async function loadWorkspaceScms(): Promise<void> {
   const openPaths = new Set((vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath));
-  for (const [key, existing] of [...scms.entries()]) {
-    if (!openPaths.has(key)) {
-      existing.dispose();
-      scms.delete(key);
-    }
+  for (const key of [...scms.keys()]) {
+    if (!openPaths.has(key)) disposeScmEntry(key);
   }
   for (const folder of vscode.workspace.workspaceFolders ?? []) {
     const key = folder.uri.fsPath;
@@ -298,18 +345,17 @@ async function loadWorkspaceScms(): Promise<void> {
       const stillOpen = (vscode.workspace.workspaceFolders ?? []).some((f) => f.uri.fsPath === key);
       if (scm && stillOpen && !scms.has(key)) {
         scms.set(key, scm);
-        extensionContext.subscriptions.push(
+        scmListeners.set(key, [
           scm.onDidChangeBranch(() => {
+            diffCache.clear();
             refreshStatusBar();
             tree.refresh();
           }),
-        );
-        extensionContext.subscriptions.push(
           scm.onDidRefresh(() => {
             refreshStatusBar();
             versionIndicator?.refreshSoon(scm);
           }),
-        );
+        ]);
         scm.refresh().catch((e) => log.appendLine(`[refresh] ${String(e)}`));
       } else if (scm) {
         scm.dispose();
@@ -322,10 +368,18 @@ async function loadWorkspaceScms(): Promise<void> {
 }
 
 function disposeScmsUnder(accountFolder: string): void {
-  for (const [key, existing] of [...scms.entries()]) {
+  for (const key of [...scms.keys()]) {
     if (isInsideOrSame(key, accountFolder)) {
-      existing.dispose();
-      scms.delete(key);
+      disposeScmEntry(key);
+    }
+  }
+}
+
+function disposeScmsForAccount(accountId: string): void {
+  const target = accountId.toLowerCase();
+  for (const [key, existing] of [...scms.entries()]) {
+    if (existing.link.account_id.toLowerCase() === target) {
+      disposeScmEntry(key);
     }
   }
 }
@@ -363,24 +417,25 @@ function autoFocusWorkspaceAccount(): void {
 
 function refreshStatusBar(): void {
   const list = accounts.list();
-  if (scms.size === 1) {
-    const scm = [...scms.values()][0];
-    statusBar.text = `$(cloud) Hiveku: ${scm.link.project_name}`;
-    statusBar.tooltip = `Account: ${scm.link.account_label}\nBranch: ${scm.branch}`;
+  const activeScm = activeScmForStatusBar();
+  if (activeScm) {
+    statusBar.text = `$(cloud) Hiveku: ${activeScm.link.project_name}`;
+    statusBar.tooltip = `Account: ${activeScm.link.account_label}\nBranch: ${activeScm.branch}`;
+    statusBar.command = list.length > 1 ? 'hiveku.switchAccount' : 'hiveku.projects.focus';
     statusBar.show();
   } else if (list.length > 0) {
     statusBar.text = `$(cloud) Hiveku (${list.length} account${list.length === 1 ? '' : 's'})`;
-    statusBar.tooltip = 'Hiveku - click to switch account';
+    statusBar.tooltip = list.length > 1 ? 'Hiveku - click to switch account' : 'Hiveku - click to open Projects sidebar';
+    statusBar.command = list.length > 1 ? 'hiveku.switchAccount' : 'hiveku.projects.focus';
     statusBar.show();
   } else {
     statusBar.hide();
   }
 
-  if (scms.size === 1) {
-    const scm = [...scms.values()][0];
+  if (activeScm) {
     const bar = versionIndicator
-      ? versionIndicator.barState(scm, scm.sc.count ?? 0)
-      : { text: `$(git-branch) ${scm.branch}`, tooltip: `Hiveku branch: ${scm.branch}`, command: 'hiveku.switchBranch' };
+      ? versionIndicator.barState(activeScm, activeScm.sc.count ?? 0)
+      : { text: `$(git-branch) ${activeScm.branch}`, tooltip: `Hiveku branch: ${activeScm.branch}`, command: 'hiveku.switchBranch' };
     branchStatusBar.text = bar.text;
     branchStatusBar.tooltip = bar.tooltip;
     branchStatusBar.command = bar.command;
@@ -403,21 +458,29 @@ function vcsDiffUri(
   side: 'base' | 'head',
 ): vscode.Uri {
   const q = new URLSearchParams({ account: accountId, project: projectId, from, to, path: rel, side });
-  return vscode.Uri.parse(`${VCS_DIFF_SCHEME}:/${side}/${rel}?${q.toString()}`);
+  return vscode.Uri.from({
+    scheme: VCS_DIFF_SCHEME,
+    path: `/${side}/${rel}`,
+    query: q.toString(),
+  });
 }
 
 const diffCache = new Map<string, { at: number; value: Promise<api.DiffFileResult> }>();
 const DIFF_CACHE_MS = 60_000;
 
 function cachedDiffFile(accountId: string, projectId: string, from: string, to: string, rel: string): Promise<api.DiffFileResult> {
+  const now = Date.now();
+  for (const [k, entry] of diffCache.entries()) {
+    if (now - entry.at >= DIFF_CACHE_MS) diffCache.delete(k);
+  }
   const key = [accountId, projectId, from, to, rel].join('\u0000');
   const hit = diffCache.get(key);
-  if (hit && Date.now() - hit.at < DIFF_CACHE_MS) return hit.value;
+  if (hit && now - hit.at < DIFF_CACHE_MS) return hit.value;
   const value = (async () => {
     const client = await clientForAccount(accountId);
     return api.vcsDiffFile(client, projectId, from, to, rel);
   })();
-  diffCache.set(key, { at: Date.now(), value });
+  diffCache.set(key, { at: now, value });
   value.catch(() => diffCache.delete(key));
   return value;
 }
@@ -539,9 +602,10 @@ async function signOut(node?: { record: AccountRecord }): Promise<void> {
   if (!record) return;
 
   const root = accountsRoot();
-  const existingFolder =
+  const rawExistingFolder =
     (await findExistingAccountFolder(root, record.accountId, record.label)) ??
     accounts.getFolder(record.accountId);
+  const existingFolder = rawExistingFolder ? path.resolve(rawExistingFolder) : undefined;
   const binding = existingFolder ? await readFolderBinding(existingFolder) : { kind: 'none' as const };
   const ownedByDesktop = binding.kind === 'bound' && binding.boundBy === DESKTOP_BINDER;
   const removableCtx = {
@@ -583,6 +647,7 @@ async function signOut(node?: { record: AccountRecord }): Promise<void> {
 
   if (choice.value === 'archive') {
     await accounts.archive(record.accountId);
+    disposeScmsForAccount(record.accountId);
     clearFilterIfAccountGone(record.accountId);
     vscode.window.showInformationMessage(`Archived ${record.label}. Restore via "Hiveku: Restore Archived Account".`);
     refreshStatusBar();
@@ -591,6 +656,7 @@ async function signOut(node?: { record: AccountRecord }): Promise<void> {
     return;
   }
 
+  let deletedLocally = false;
   if (choice.value === 'delete' && existingFolder && canDeleteLocally) {
     const dirty = await uncommittedProjectsUnder(existingFolder);
     const risk = dirty.length
@@ -618,6 +684,7 @@ async function signOut(node?: { record: AccountRecord }): Promise<void> {
       try {
         await vscode.workspace.fs.delete(vscode.Uri.file(postCheck.real), { recursive: true, useTrash: true });
         disposeScmsUnder(existingFolder);
+        deletedLocally = true;
       } catch (e) {
         log.appendLine(`[remove] trash ${existingFolder}: ${String(e)}`);
         vscode.window.showErrorMessage(`Could not move the folder to Trash - it was left in place. ${errMsg(e)}`);
@@ -628,8 +695,9 @@ async function signOut(node?: { record: AccountRecord }): Promise<void> {
 
   const revoked = await revokeAccountKey(record);
   await accounts.signOut(record.accountId);
+  disposeScmsForAccount(record.accountId);
   clearFilterIfAccountGone(record.accountId);
-  const verb = choice.value === 'delete' ? 'Disconnected and removed local folder for' : 'Disconnected';
+  const verb = deletedLocally ? 'Disconnected and removed local folder for' : 'Disconnected';
   vscode.window.showInformationMessage(
     revoked
       ? `${verb} ${record.label} and revoked its VS Code key.`
@@ -792,6 +860,7 @@ async function removeAccountForLostAccess(accountId: string, reason: RemovalReas
     log: (line) => log.appendLine(line),
   });
   for (const removedDir of result.removed) disposeScmsUnder(removedDir);
+  disposeScmsForAccount(accountId);
   clearFilterIfAccountGone(accountId);
   refreshStatusBar();
   updateSignedInContext();
@@ -858,7 +927,7 @@ async function cloneProject(): Promise<void> {
       { location: vscode.ProgressLocation.Notification, title: 'Loading Hiveku site projects…' },
       () => api.sitesList(client),
     );
-    const projects = sites.filter((p) => !isExternalProject(p));
+    const projects = sites.filter((p) => hasLocalCode(p));
     if (projects.length === 0) {
       vscode.window.showInformationMessage('No downloadable site projects on this account.');
       return;
@@ -1001,14 +1070,20 @@ async function downloadOrOpenProject(account: AccountRecord, project: api.Projec
 
 function resolveFileProject(
   uri: vscode.Uri,
-): { accountId: string; projectId: string; relPath: string } | undefined {
+): { accountId: string; projectId: string; relPath: string; branch: string; onRestored: () => Promise<void> } | undefined {
   const folder = vscode.workspace.getWorkspaceFolder(uri);
   if (!folder) return undefined;
   const scm = scms.get(folder.uri.fsPath);
   if (!scm) return undefined;
   const rel = path.relative(scm.root, uri.fsPath).split(path.sep).join('/');
   if (rel.startsWith('..') || path.isAbsolute(rel)) return undefined;
-  return { accountId: scm.link.account_id, projectId: scm.link.project_id, relPath: rel };
+  return {
+    accountId: scm.link.account_id,
+    projectId: scm.link.project_id,
+    relPath: rel,
+    branch: scm.branch,
+    onRestored: () => pull(scm),
+  };
 }
 
 // ── Git-like Source Control commands ─────────────────────────────────────────
@@ -1181,8 +1256,7 @@ async function createBranch(scm: HivekuScm): Promise<void> {
   const name = await vscode.window.showInputBox({
     prompt: `Create a branch off "${scm.branch}"`,
     placeHolder: 'e.g. wip, feature-x',
-    validateInput: (v) =>
-      /^[A-Za-z0-9._/-]+$/.test(v.trim()) ? undefined : 'letters, numbers, and . _ / - only',
+    validateInput: (v) => validateBranchName(v),
   });
   if (!name) return;
   const client = await clientForAccount(scm.link.account_id);
@@ -1274,15 +1348,23 @@ async function merge(scm: HivekuScm): Promise<void> {
         return;
       }
       const details = result.conflict_details ?? {};
-      await scm.writeFiles(details);
-      await scm.refresh();
-      const first = Object.keys(details)[0];
-      if (first) {
-        await vscode.window.showTextDocument(vscode.Uri.file(path.join(scm.root, first)));
+      const detailPaths = Object.keys(details);
+      if (detailPaths.length > 0) {
+        await scm.writeFiles(details);
+        await scm.refresh();
+        const firstAbs = await safeProjectTarget(scm.root, detailPaths[0]);
+        if (firstAbs) {
+          await vscode.window.showTextDocument(vscode.Uri.file(firstAbs));
+        }
+        vscode.window.showInformationMessage(
+          `Conflict markers written on ${landed}. Resolve <<<<<<< ======= >>>>>>> markers, then save a version.`,
+        );
+      } else {
+        await scm.refresh();
+        vscode.window.showWarningMessage(
+          `Switched to ${landed}. Conflicts (${result.conflicts.slice(0, 4).join(', ')}) have no text markers (e.g. binary or delete conflicts); resolve them manually or via a Pull Request in Hiveku.`,
+        );
       }
-      vscode.window.showInformationMessage(
-        `Conflict markers written on ${landed}. Resolve <<<<<<< ======= >>>>>>> markers, then save a version.`,
-      );
     }
   } else {
     vscode.window.showInformationMessage(
@@ -1364,15 +1446,13 @@ async function pullRequestActions(scm: HivekuScm, client: HivekuMcpClient, pr: a
   const summary = d
     ? `${d.added} added, ${d.modified} modified, ${d.removed} removed`
     : `diff unavailable${(detail.changes_error ?? detail.diff_error) ? ` (${detail.changes_error ?? detail.diff_error})` : ''}`;
-  type Act = 'review' | 'merge' | 'close' | 'reopen' | 'dashboard' | 'checks' | 'preview' | 'refresh';
+  type Act = 'review' | 'merge' | 'close' | 'reopen' | 'dashboard' | 'checks' | 'refresh';
   const choices: Array<{ label: string; description: string; act: Act }> = [];
   if (d && d.entries.length > 0) {
     choices.push({ label: '$(diff) Review files', description: `${d.entries.length} changed - open side-by-side diffs`, act: 'review' });
   }
   const checks = fresh.status === 'open' ? checksChoice(detail.checks) : null;
   if (checks) choices.push({ ...checks, act: detail.checks?.state === 'running' ? 'refresh' : 'checks' });
-  const preview = fresh.status === 'open' ? previewChoice(detail.preview) : null;
-  if (preview) choices.push({ label: preview.label, description: preview.description, act: preview.act });
 
   const rs = detail.review_status ?? fresh.review_status;
   const mergeNote = fresh.is_draft
@@ -1399,10 +1479,6 @@ async function pullRequestActions(scm: HivekuScm, client: HivekuMcpClient, pr: a
     return pullRequestActions(scm, client, fresh);
   }
   if (action.act === 'refresh') return pullRequestActions(scm, client, fresh);
-  if (action.act === 'preview' && preview?.url && HTTPS_URL_RE.test(preview.url)) {
-    await vscode.env.openExternal(vscode.Uri.parse(preview.url));
-    return;
-  }
   if (action.act === 'checks' && detail.checks) {
     const show = detail.checks.state === 'failed' ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
     const pick = await show(checksMessage(detail.checks), { modal: true }, 'Open in Hiveku');
@@ -1573,17 +1649,13 @@ async function reviewPullRequestFiles(scm: HivekuScm, pr: api.PullRequest, diff:
 }
 
 async function deleteMergedBranch(scm: HivekuScm, client: HivekuMcpClient, branch: string): Promise<void> {
-  const bindings = await api.vcsEnvBindings(client, scm.link.project_id).catch(() => undefined);
-  const bound = api.tiersBoundTo(bindings, branch);
   const confirm = await vscode.window.showWarningMessage(
     `Delete branch "${branch}"?`,
     {
       modal: true,
       detail:
-        'Its work is merged. This removes the branch pointer; a later storage prune discards its trees for good.' +
-        (bound.length
-          ? ` ${bound.join(' and ')} currently serve${bound.length === 1 ? 's' : ''} this branch - that binding is cleared first (the tier tracks main from its next deploy).`
-          : ''),
+        'Its work is merged. This removes the branch pointer; a later storage prune discards its trees for good. ' +
+        'Hiveku refuses if an environment is still bound to this branch (unbind it in Hiveku first).',
     },
     'Delete',
   );
@@ -1595,108 +1667,15 @@ async function deleteMergedBranch(scm: HivekuScm, client: HivekuMcpClient, branc
       return;
     }
   }
-  const cleared: Array<'development' | 'staging'> = [];
-  for (const tier of bound) {
-    await api.vcsEnvBind(client, scm.link.project_id, tier, 'main');
-    cleared.push(tier);
-    log.appendLine(`[pr-merge] cleared ${tier} binding from ${branch} (tracks main)`);
-  }
   try {
     await api.vcsBranchDelete(client, scm.link.project_id, branch);
   } catch (err) {
-    const restored: string[] = [];
-    const failed: string[] = [];
-    for (const tier of cleared) {
-      try {
-        await api.vcsEnvBind(client, scm.link.project_id, tier, branch);
-        restored.push(tier);
-      } catch (e) {
-        failed.push(tier);
-        log.appendLine(`[pr-merge] could not restore ${tier} binding to ${branch}: ${errMsg(e)}`);
-      }
-    }
-    const notes: string[] = [];
-    if (restored.length) notes.push(`${restored.join(' and ')} ${restored.length === 1 ? 'was' : 'were'} moved back to "${branch}".`);
-    if (failed.length) notes.push(`${failed.join(' and ')} could not be moved back to "${branch}" and now follow main.`);
     log.appendLine(`[pr-merge] delete of ${branch} failed: ${errMsg(err)}`);
-    vscode.window.showErrorMessage(`Branch "${branch}" was not deleted: ${errMsg(err)}${notes.length ? ` ${notes.join(' ')}` : ''}`);
+    vscode.window.showErrorMessage(`Branch "${branch}" was not deleted: ${errMsg(err)}`);
     return;
   }
   vscode.window.showInformationMessage(`Deleted branch "${branch}".`);
   refreshStatusBar();
-}
-
-async function stashPending(scm: HivekuScm): Promise<void> {
-  const client = await clientForAccount(scm.link.account_id);
-  const envPick = await vscode.window.showQuickPick(
-    [
-      { label: 'Production', description: 'edits not live on production yet', env: 'production' as const },
-      { label: 'Development', description: "a bound branch's undeployed work", env: 'development' as const },
-      { label: 'Staging', description: "a bound branch's undeployed work", env: 'staging' as const },
-    ],
-    { placeHolder: 'Find pending changes that differ from what is live on…' },
-  );
-  if (!envPick) return;
-
-  const report = await vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: `Comparing against live ${envPick.env}…` },
-    () => api.vcsStash(client, scm.link.project_id, envPick.env, true),
-  );
-  const r = report.result;
-  if (r.status === 'clean') {
-    vscode.window.showInformationMessage(`Nothing pending - ${envPick.env} already matches what is live.`);
-    return;
-  }
-  if (r.status !== 'stashed') {
-    vscode.window.showWarningMessage(`Nothing was moved: ${r.reason ?? r.status}`);
-    return;
-  }
-  const c = api.stashCounts(r);
-  const suggested = r.branch ?? '';
-  const branchName = await vscode.window.showInputBox({
-    prompt: `Move ${c.total} pending file(s) to which branch?`,
-    value: suggested,
-    validateInput: (v) =>
-      !v.trim()
-        ? 'A branch name is required'
-        : v.trim() === 'main'
-          ? 'Cannot be main'
-          : /^[A-Za-z0-9._/-]+$/.test(v.trim())
-            ? null
-            : 'Letters, numbers, . _ / - only',
-  });
-  if (!branchName?.trim()) return;
-  const confirm = await vscode.window.showWarningMessage(
-    `Move ${c.total} pending file(s) to "${branchName.trim()}"?`,
-    {
-      modal: true,
-      detail:
-        `${c.modified} modified, ${c.added} added, ${c.deleted} deleted. ` +
-        (envPick.env === 'production'
-          ? 'The pending edits move to that branch and main is reset to match production. '
-          : `The pending work moves to that branch and the ${envPick.env} branch is reset to match what it serves. `) +
-        'Nothing is deleted and nothing is deployed.',
-    },
-    'Move to branch',
-  );
-  if (confirm !== 'Move to branch') return;
-  const applied = await vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: 'Moving pending work…' },
-    () => api.vcsStash(client, scm.link.project_id, envPick.env, false, branchName.trim()),
-  );
-  const a = applied.result;
-  if (a.status === 'stashed') {
-    const moved = api.stashCounts(a).total;
-    log.appendLine(`[stash] ${envPick.env} -> ${a.branch} (${moved} files)`);
-    vscode.window.showInformationMessage(
-      `Moved ${moved} file(s) to "${a.branch}". Merge that branch back into ` +
-        (envPick.env === 'production' ? 'main' : `"${a.boundBranch ?? envPick.env}"`) +
-        ' when you want the work again.',
-    );
-    await scm.refresh();
-  } else {
-    vscode.window.showWarningMessage(`Nothing was moved: ${a.reason ?? a.status}`);
-  }
 }
 
 async function deleteBranch(scm: HivekuScm): Promise<void> {
@@ -1828,9 +1807,28 @@ async function pullInto(scm: HivekuScm, client: HivekuMcpClient): Promise<void> 
       .getConfiguration('hiveku')
       .get<boolean>('includeAssetsOnDownload', true);
     const snap = await api.snapshotUrl(client, scm.link.project_id, includeAssets, undefined, { fresh: true });
-    await downloadAndExtract(snap.download_url, scm.root);
+    const extracted = await downloadAndExtract(snap.download_url, scm.root);
+    // Trash locally tracked files that were deleted remotely on main so they
+    // aren't resurrected on the next push/commit (never touching ignored/local-only
+    // files, symlinks, or CDN assets excluded when includeAssets is false).
+    if (extracted.size > 0) {
+      const extractedLower = FOLD_CASE ? new Set([...extracted].map((p) => p.toLowerCase())) : null;
+      const localFiles = await walkFiles(scm.root);
+      for (const rel of localFiles) {
+        if (extracted.has(rel) || (extractedLower && extractedLower.has(rel.toLowerCase()))) continue;
+        if (!includeAssets && isCdnServableAssetPath(rel)) continue;
+        const abs = await safeProjectTarget(scm.root, rel);
+        if (!abs) continue;
+        try {
+          await vscode.workspace.fs.delete(vscode.Uri.file(abs), { useTrash: true });
+        } catch {
+          /* already removed */
+        }
+      }
+    }
     scm.link = { ...scm.link, last_pull_at: new Date().toISOString() };
   }
+  diffCache.clear();
 
   try {
     const detail = await api.projectGet(client, scm.link.project_id);

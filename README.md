@@ -12,9 +12,9 @@ Connect your Hiveku accounts, open or download site projects under `~/.hiveku/ac
 - **Native Source Control**:
   - Live local-vs-Hiveku diff (`Changes` view, side-by-side diffs, per-file discard)
   - Save a Version (commit), Push Local Changes (code + CDN assets), Pull Latest, Check for Remote Changes
-  - Branches: Create, Switch, Compare, Merge, Move Pending Changes to a Branch (stash), Delete, Prune Storage
+  - Branches: Create, Switch, Compare, Merge, Delete, Prune Storage
   - Native Pull Requests: list, open, review file diffs, resolve conflicts, merge, close, reopen
-  - History and rollback: Project History, Go Back to a Version, per-file History / diff / restore
+  - History and rollback: Project History, Go Back to a Version, per-file History / diff / restore (`main`)
 - **Local `.env.local` sync**: Pull development environment variables to `.env.local` (with approval) and push local development edits back to Hiveku.
 
 ## What lives in Hiveku Desktop and Web

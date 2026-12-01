@@ -13,6 +13,8 @@ export interface ResolvedFile {
   accountId: string;
   projectId: string;
   relPath: string;
+  branch: string;
+  onRestored?: () => Promise<void>;
 }
 export type FileResolver = (uri: vscode.Uri) => ResolvedFile | undefined;
 
@@ -62,6 +64,12 @@ async function showHistory(
     vscode.window.showInformationMessage('This file is not in a downloaded Hiveku project.');
     return;
   }
+  if (target.branch !== 'main') {
+    vscode.window.showWarningMessage(
+      `File History tracks versions on main (this folder is on "${target.branch}"). Switch to main first to view or restore per-file versions.`,
+    );
+    return;
+  }
   try {
     const client = await clientFor(target.accountId);
     const versions = await vscode.window.withProgress(
@@ -103,11 +111,17 @@ async function showHistory(
 
 async function openDiff(arg: ResolvedFile & { version: number }): Promise<void> {
   if (!arg) return;
-  const uri = vscode.Uri.parse(
-    `${DIFF_SCHEME}:${arg.relPath} (v${arg.version} → current).diff` +
-      `?account=${encodeURIComponent(arg.accountId)}&project=${encodeURIComponent(arg.projectId)}` +
-      `&path=${encodeURIComponent(arg.relPath)}&version=${arg.version}`,
-  );
+  const params = new URLSearchParams({
+    account: arg.accountId,
+    project: arg.projectId,
+    path: arg.relPath,
+    version: String(arg.version),
+  });
+  const uri = vscode.Uri.from({
+    scheme: DIFF_SCHEME,
+    path: `/${arg.relPath} (v${arg.version} → current).diff`,
+    query: params.toString(),
+  });
   const doc = await vscode.workspace.openTextDocument(uri);
   await vscode.languages.setTextDocumentLanguage(doc, 'diff');
   await vscode.window.showTextDocument(doc, { preview: true });
@@ -118,8 +132,14 @@ async function restore(
   clientFor: (accountId: string) => Promise<HivekuMcpClient>,
 ): Promise<void> {
   if (!arg) return;
+  if (arg.branch !== 'main') {
+    vscode.window.showWarningMessage(
+      `File History restore only applies to main (currently on "${arg.branch}"). Switch to main first.`,
+    );
+    return;
+  }
   const ok = await vscode.window.showWarningMessage(
-    `Restore "${arg.relPath}" to v${arg.version}? This writes it as a new current version in Hiveku.`,
+    `Restore "${arg.relPath}" on main to v${arg.version}? This writes it as a new current version in Hiveku.`,
     { modal: true },
     'Restore',
   );
@@ -127,9 +147,13 @@ async function restore(
   try {
     const client = await clientFor(arg.accountId);
     await api.fileRestore(client, arg.projectId, arg.relPath, arg.version);
-    vscode.window.showInformationMessage(
-      `Restored ${arg.relPath} to v${arg.version}. Pull the latest from Hiveku to update your local copy.`,
+    const choice = await vscode.window.showInformationMessage(
+      `Restored ${arg.relPath} to v${arg.version} on main.`,
+      ...(arg.onRestored ? ['Pull Latest'] : []),
     );
+    if (choice === 'Pull Latest' && arg.onRestored) {
+      await arg.onRestored();
+    }
   } catch (err) {
     vscode.window.showErrorMessage(`Hiveku: ${err instanceof Error ? err.message : String(err)}`);
   }

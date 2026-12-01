@@ -309,3 +309,36 @@ test('H1 & H2: traversal names and symlinked sites/ are rejected', async (t) => 
   await symlink(elsewhere, path.join(accountDir, 'sites'));
   assert.equal(await usableSiteFolder(accountDir, { id: '9233fa83-f3c9-41f9-9aa0-3df217c49069', name: 'Demo' }), null);
 });
+
+test('H1 & C3: corrupt/future-schema volume record fails closed and symlinked folder is refused', async (t) => {
+  const home = await base(t);
+  const root = managedAccountsRoot(home);
+  const volumesDir = path.join(home, '.hiveku', 'volumes');
+  await mkdir(root, { recursive: true });
+  await mkdir(volumesDir, { recursive: true });
+
+  // Future schema v: 2 must fail CLOSED rather than creating a plaintext sibling folder.
+  await writeFile(
+    path.join(volumesDir, `${A}.json`),
+    JSON.stringify({ v: 2, accountId: A, folder: path.join(root, 'northwind-a0a0a0a0') }),
+  );
+  const rec = await findDesktopVolumeRecord(root, A);
+  assert.equal(rec?.unreadable, true);
+  assert.equal(await findExistingAccountFolder(root, A, 'Northwind'), null);
+  await assert.rejects(
+    resolveAccountFolder(root, { accountId: A, label: 'Northwind' }),
+    (err) => err instanceof DesktopVolumeLockedError,
+  );
+  assert.deepEqual(await readdir(root), []);
+
+  // Symlinked account folder passed to readFolderBinding must return kind: 'link'.
+  const outside = await base(t);
+  await mkdir(path.join(outside, '.hiveku'), { recursive: true });
+  await writeFile(
+    path.join(outside, '.hiveku', 'account.json'),
+    JSON.stringify({ version: 1, account_id: B, label: 'Acme', bound_by: 'hiveku-desktop' }),
+  );
+  const symFolder = path.join(root, 'acme-sym');
+  await symlink(outside, symFolder);
+  assert.deepEqual(await readFolderBinding(symFolder), { kind: 'link' });
+});
