@@ -1,8 +1,11 @@
 .vscode/**
 src/**
+scripts/**
 **/*.ts
 **/*.map
 tsconfig.json
 .gitignore
 node_modules/.cache/**
 test/**
+AUDIT.md
+MAINTAINERS.md

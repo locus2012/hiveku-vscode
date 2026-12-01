@@ -277,11 +277,13 @@ const PREVIEW_REASON_WORDS: Record<NonNullable<api.ReviewPreview['reason']>, str
  * else open the review's page (why none runs is in the description). Null when
  * nothing is known.
  */
+const HTTPS_URL_RE = /^https:\/\/[^\s\u0000-\u001f\u007f]+$/;
+
 export function previewChoice(
   preview: api.ReviewPreview | null | undefined,
 ): { label: string; description: string; act: 'preview' | 'refresh' | 'dashboard'; url: string | null } | null {
   if (!preview) return null;
-  if (preview.state === 'live' && preview.url) {
+  if (preview.state === 'live' && preview.url && HTTPS_URL_RE.test(preview.url)) {
     return {
       label: '$(globe) Open the preview',
       description: preview.started_for === 'review' ? 'started for this pull request' : 'a preview of its branch',

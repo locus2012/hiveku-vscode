@@ -9,17 +9,14 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 
 export const PROJECT_FILE = path.join('.hiveku', 'project.json');
+const MAX_LINK_BYTES = 256 * 1024;
 
 /**
- * Names we never sync to Hiveku — build output, VCS internals, and the local-only
- * files the extension scaffolds. The last group is SECURITY-critical: `.mcp.json`
- * and `.codex/config.toml` carry the inlined MCP key, `.env.local` the pulled
- * secrets, and the other local env files (`.env.<mode>.local`, `.envrc`,
- * `.dev.vars`) one computer's secrets, so they must never appear in the change
- * set or get committed into the project's Hiveku files. Hiveku refuses them too
- * (the builder's protected-project-paths.ts); skipping them here means a push
- * never sends them.
- * (walkFiles tests this against every entry name — files and directories alike.)
+ * Segment names (lowercased) we never sync to Hiveku: build output, VCS
+ * internals, and computer-local tool/credential files. Skipping them here
+ * means a push never sends keys/secrets and Hiveku Desktop's local folders
+ * (`.hiveku`, `.claude`, `.codex`, `.grok`, `.mcp.json`) never pollute VS Code
+ * Source Control.
  */
 export const IGNORE_DIRS = new Set([
   'node_modules',
@@ -34,8 +31,10 @@ export const IGNORE_DIRS = new Set([
   '.vercel',
   '.fly',
   '.hiveku',
+  '.hiveku-manifest.json',
   '.claude',
   '.codex',
+  '.grok',
   '.mcp.json',
   '.env',
   '.env.local',
@@ -49,6 +48,24 @@ export const IGNORE_DIRS = new Set([
   'hiveku-data',
 ]);
 
+/** Safe template/doc/type filenames that start with `.env` but never hold runtime secrets. */
+const SAFE_ENV_SUFFIXES = ['.example', '.sample', '.template', '.md', '.d.ts'];
+
+/** Root-only computer-local files written by Hiveku Desktop / coding agents (lowercased). */
+const ROOT_LOCAL_FILES = new Set(['agents.md']);
+const GEMINI_SKILL_PATH = 'skills/system/run-workflow/skill.md';
+
+function isEnvSecretSegment(lower: string): boolean {
+  if (lower === '.env' || lower === '.envrc') return true;
+  if (!lower.startsWith('.env.') && !lower.endsWith('.env')) return false;
+  return !SAFE_ENV_SUFFIXES.some((suffix) => lower.endsWith(suffix));
+}
+
+function isIgnoredSegment(segment: string): boolean {
+  const lower = segment.toLowerCase();
+  return IGNORE_DIRS.has(lower) || isEnvSecretSegment(lower);
+}
+
 export interface ProjectLink {
   project_id: string;
   account_id: string;
@@ -58,16 +75,8 @@ export interface ProjectLink {
   base_url: string;
   last_pull_at?: string;
   last_commit_id?: string;
-  /**
-   * Working-tree fingerprint of `branch` as of the last pull/switch/push
-   * (project_vcs_branches.working_tree_etag). Compared against the live value
-   * before a branch commit/push: a change means someone else saved on this
-   * branch since. Meaningless on main (main's guard is the base manifest).
-   */
   last_tree_etag?: string | null;
-  /** previewSessionId of the branch preview this folder started (for status/teardown). */
   preview_session_id?: string;
-  /** The branch that preview session was started for. */
   preview_session_branch?: string;
 }
 
@@ -81,15 +90,55 @@ export function sha256(buf: Buffer | string): string {
 }
 
 /**
- * True for a project path walkFiles never sees: a name in IGNORE_DIRS anywhere in it, the file's own
- * name included. A remote file like that is missing locally because the walk skips it (a site's
- * public `.env`, say), not because it was deleted, so it is never sent as a deletion.
+ * True for a project path walkFiles never sees: a skipped segment anywhere in
+ * the path (case-insensitive), a secret `.env*` file anywhere, or a Desktop /
+ * Gemini computer-local root file (`AGENTS.md`, `skills/system/run-workflow/SKILL.md`).
+ * A remote file matching this is never sent as a deletion.
  */
 export function isIgnoredPath(rel: string): boolean {
-  return rel.split('/').some((segment) => IGNORE_DIRS.has(segment));
+  const clean = rel.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!clean) return false;
+  const segments = clean.split('/').filter(Boolean);
+  if (segments.some((segment) => isIgnoredSegment(segment))) return true;
+  const lowerRel = segments.map((s) => s.toLowerCase()).join('/');
+  if (segments.length === 1 && ROOT_LOCAL_FILES.has(lowerRel)) return true;
+  if (lowerRel === GEMINI_SKILL_PATH) return true;
+  return false;
 }
 
-/** Recursively list project-relative POSIX paths under `root`, skipping IGNORE_DIRS. */
+/**
+ * Resolve `rel` strictly inside `root`, refusing traversal, absolute paths,
+ * NUL/backslashes, ignored/local-only paths, and existing symlinks along the
+ * path. Returns the absolute path or `null` when unsafe.
+ */
+export async function safeProjectTarget(root: string, rel: string): Promise<string | null> {
+  if (typeof rel !== 'string' || !rel || rel.includes('\0') || rel.includes('\\') || path.isAbsolute(rel)) {
+    return null;
+  }
+  const clean = rel.replace(/^\/+/, '');
+  const segments = clean.split('/');
+  if (segments.length === 0 || segments.some((s) => !s || s === '.' || s === '..')) return null;
+  if (isIgnoredPath(clean)) return null;
+
+  const base = path.resolve(root);
+  const abs = path.resolve(base, clean);
+  if (!abs.startsWith(base + path.sep)) return null;
+
+  // Walk existing path components inside `base` and refuse any symlink.
+  let cur = base;
+  for (const seg of segments) {
+    cur = path.join(cur, seg);
+    try {
+      const st = await fs.lstat(cur);
+      if (st.isSymbolicLink()) return null;
+    } catch {
+      break;
+    }
+  }
+  return abs;
+}
+
+/** Recursively list project-relative POSIX paths under `root`, skipping ignored/local-only files. */
 export async function walkFiles(root: string): Promise<string[]> {
   const out: string[] = [];
   async function recurse(dir: string): Promise<void> {
@@ -100,12 +149,15 @@ export async function walkFiles(root: string): Promise<string[]> {
       return;
     }
     for (const entry of entries) {
-      if (IGNORE_DIRS.has(entry.name)) continue;
+      if (entry.isSymbolicLink()) continue;
+      if (isIgnoredSegment(entry.name)) continue;
       const full = path.join(dir, entry.name);
+      const rel = path.relative(root, full).split(path.sep).join('/');
+      if (isIgnoredPath(rel)) continue;
       if (entry.isDirectory()) {
         await recurse(full);
       } else if (entry.isFile()) {
-        out.push(path.relative(root, full).split(path.sep).join('/'));
+        out.push(rel);
       }
     }
   }
@@ -118,15 +170,12 @@ export async function buildManifest(root: string): Promise<ManifestEntry[]> {
   const files = await walkFiles(root);
   const manifest: ManifestEntry[] = [];
   for (const rel of files) {
-    const buf = await fs.readFile(path.join(root, rel));
-    const asUtf8 = buf.toString('utf8');
-    // project_files_status tracks TEXT files only — the server skips binary
-    // (__BINARY_BASE64__) rows. If we included binaries here they'd come back as
-    // phantom "only_local" changes on every clean pull (assets download by
-    // default), so skip them to match the server's text-only diff. Hash the
-    // utf-8 view, exactly how the server hashes stored text content.
-    if (asUtf8.includes('�')) continue;
-    manifest.push({ path: rel, sha256: sha256(asUtf8) });
+    const abs = path.join(root, rel);
+    const data = await fs.readFile(abs);
+    // project_files_status hashes UTF-8 text; skip obvious binary files so they
+    // don't churn diffs on every refresh.
+    if (data.includes(0)) continue;
+    manifest.push({ path: rel, sha256: sha256(data) });
   }
   return manifest;
 }
@@ -137,15 +186,10 @@ export interface CommitFile {
   encoding: 'utf-8' | 'base64';
 }
 
-/**
- * Read a file for committing. Detects binary by attempting a utf-8 round-trip:
- * a U+FFFD replacement char means the bytes weren't valid utf-8, so we send
- * base64 (the same heuristic the hiveku-sync CLI and the builder editor use).
- */
 export async function readFileForCommit(root: string, rel: string): Promise<CommitFile> {
   const data = await fs.readFile(path.join(root, rel));
   const asUtf8 = data.toString('utf8');
-  if (asUtf8.includes('�')) {
+  if (asUtf8.includes('\uFFFD')) {
     return { path: rel, content: data.toString('base64'), encoding: 'base64' };
   }
   return { path: rel, content: asUtf8, encoding: 'utf-8' };
@@ -153,33 +197,18 @@ export async function readFileForCommit(root: string, rel: string): Promise<Comm
 
 const BINARY_SENTINEL = '__BINARY_BASE64__';
 
-/**
- * Hash a local file the way the server hashes stored content, so branch diffs
- * line up: text → sha256(utf8); binary → sha256('__BINARY_BASE64__' + base64).
- */
 export function storedHashOf(buf: Buffer): { encoding: 'utf-8' | 'base64'; hash: string } {
   const asUtf8 = buf.toString('utf8');
-  if (asUtf8.includes('�')) {
+  if (asUtf8.includes('\uFFFD')) {
     return { encoding: 'base64', hash: sha256(`${BINARY_SENTINEL}${buf.toString('base64')}`) };
   }
   return { encoding: 'utf-8', hash: sha256(asUtf8) };
 }
 
-/** Hash a branch-tree file (content+encoding) with the same stored convention. */
 export function treeFileHash(content: string, encoding: 'utf-8' | 'base64'): string {
   return sha256(encoding === 'base64' ? `${BINARY_SENTINEL}${content}` : content);
 }
 
-/**
- * Mirror of the builder's asset-build-bypass.ts (resolveAssetBuildPath +
- * isCdnServableAsset): a file that resolves into a public/ SUBDIRECTORY is
- * served from the CDN/asset store on every deploy tier and is NOT bundled into
- * the build. So CDN-servable BINARY (image/font/video under public/<subdir>/)
- * belongs in the asset lane (assets_upload → builder_project_assets), NOT
- * builder_code_versions — otherwise it renders in the Fly preview but goes
- * missing on deploy. src/ assets and public/ ROOT files stay code-lane.
- * Keep this identical to the server rule or client/server disagree.
- */
 export function isCdnServableAssetPath(filePath: string): boolean {
   const clean = filePath.replace(/^\//, '');
   const resolved =
@@ -188,17 +217,20 @@ export function isCdnServableAssetPath(filePath: string): boolean {
 }
 
 /**
- * Make the working tree exactly match a branch tree: write every tree file and
- * delete tracked local files that aren't in the tree. Used when switching
- * branches. Caller should guard against clobbering uncommitted work.
+ * Make the working tree match a branch tree: write every safe tree file and
+ * delete tracked local files not in the tree. Never writes outside `root`,
+ * never follows symlinks, and never touches ignored/local-only files.
  */
 export async function materializeTree(
   root: string,
   files: Array<{ path: string; content: string; encoding: 'utf-8' | 'base64' }>,
 ): Promise<void> {
-  const want = new Set(files.map((f) => f.path));
+  const want = new Set<string>();
   for (const f of files) {
-    const abs = path.join(root, f.path);
+    const abs = await safeProjectTarget(root, f.path);
+    if (!abs) continue;
+    const clean = f.path.replace(/^\/+/, '');
+    want.add(clean);
     await fs.mkdir(path.dirname(abs), { recursive: true });
     const buf = f.encoding === 'base64' ? Buffer.from(f.content, 'base64') : Buffer.from(f.content, 'utf8');
     await fs.writeFile(abs, buf);
@@ -210,46 +242,93 @@ export async function materializeTree(
   }
 }
 
-// ── Baseline manifest: the remote state at the last pull/commit, used to
-// detect when Hiveku has moved ahead of you (GitHub-style "you're behind"). ──
+// ── Baseline manifest: remote state at last pull/commit ────────────────────────
 const BASE_MANIFEST = path.join('.hiveku', 'base-manifest.json');
 
+function sameManifest(a: ManifestEntry[], b: ManifestEntry[]): boolean {
+  if (a.length !== b.length) return false;
+  const sort = (list: ManifestEntry[]) => [...list].sort((x, y) => x.path.localeCompare(y.path));
+  const sa = sort(a);
+  const sb = sort(b);
+  for (let i = 0; i < sa.length; i += 1) {
+    if (sa[i].path !== sb[i].path || sa[i].sha256 !== sb[i].sha256) return false;
+  }
+  return true;
+}
+
 export async function writeBaseManifest(root: string, entries: ManifestEntry[]): Promise<void> {
-  await fs.mkdir(path.join(root, '.hiveku'), { recursive: true });
-  await fs.writeFile(
-    path.join(root, BASE_MANIFEST),
-    JSON.stringify({ captured_at: new Date().toISOString(), files: entries }, null, 2),
-    'utf8',
-  );
+  const existing = await readBaseManifest(root);
+  if (existing && sameManifest(existing, entries)) return;
+  const dir = path.join(root, '.hiveku');
+  await fs.mkdir(dir, { recursive: true });
+  const dirStat = await fs.lstat(dir);
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return;
+  const target = path.join(root, BASE_MANIFEST);
+  const tmp = `${target}.${crypto.randomUUID()}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify({ captured_at: new Date().toISOString(), files: entries }, null, 2), 'utf8');
+  await fs.rename(tmp, target);
 }
 
 export async function readBaseManifest(root: string): Promise<ManifestEntry[] | undefined> {
   try {
-    const raw = JSON.parse(await fs.readFile(path.join(root, BASE_MANIFEST), 'utf8')) as {
-      files?: ManifestEntry[];
-    };
+    const dirStat = await fs.lstat(path.join(root, '.hiveku'));
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return undefined;
+    const file = path.join(root, BASE_MANIFEST);
+    const st = await fs.lstat(file);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > 16 * 1024 * 1024) return undefined;
+    const raw = JSON.parse(await fs.readFile(file, 'utf8')) as { files?: ManifestEntry[] };
     return Array.isArray(raw.files) ? raw.files : undefined;
   } catch {
     return undefined;
   }
 }
 
-/** Record the current working tree as the baseline (call after pull/clone/commit). */
 export async function captureBaseline(root: string): Promise<void> {
   await writeBaseManifest(root, await buildManifest(root));
 }
 
+/** Read `.hiveku/project.json` without following symlinks and with a size cap. */
 export async function readProjectLink(root: string): Promise<ProjectLink | undefined> {
   try {
-    const raw = await fs.readFile(path.join(root, PROJECT_FILE), 'utf8');
-    return JSON.parse(raw) as ProjectLink;
+    const dir = path.join(root, '.hiveku');
+    const dirStat = await fs.lstat(dir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return undefined;
+    const file = path.join(root, PROJECT_FILE);
+    const fileStat = await fs.lstat(file);
+    if (fileStat.isSymbolicLink() || !fileStat.isFile() || fileStat.size > MAX_LINK_BYTES) return undefined;
+    const raw = await fs.readFile(file, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<ProjectLink> | null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    if (typeof parsed.project_id !== 'string' || !parsed.project_id.trim()) return undefined;
+    return parsed as ProjectLink;
   } catch {
     return undefined;
   }
 }
 
+/** Write `.hiveku/project.json` atomically without following symlinks. */
 export async function writeProjectLink(root: string, link: ProjectLink): Promise<void> {
   const dir = path.join(root, '.hiveku');
   await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(path.join(root, PROJECT_FILE), JSON.stringify(link, null, 2), 'utf8');
+  const dirStat = await fs.lstat(dir);
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    throw new Error(`Refusing to write project link through non-directory: ${dir}`);
+  }
+  const file = path.join(root, PROJECT_FILE);
+  try {
+    const existing = await fs.lstat(file);
+    if (existing.isSymbolicLink() || !existing.isFile()) {
+      throw new Error(`Refusing to overwrite non-plain project link: ${file}`);
+    }
+  } catch (err) {
+    if ((err as { code?: string })?.code !== 'ENOENT') throw err;
+  }
+  const tmp = `${file}.${crypto.randomUUID()}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(link, null, 2), 'utf8');
+  try {
+    await fs.rename(tmp, file);
+  } catch (err) {
+    await fs.unlink(tmp).catch(() => undefined);
+    throw err;
+  }
 }

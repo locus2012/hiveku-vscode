@@ -12,6 +12,7 @@ import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import * as tar from 'tar';
 import { edgeRefusalMessage, hivekuUserAgent } from './hivekuUserAgent';
+import { isIgnoredPath } from './workspace';
 
 export async function downloadAndExtract(downloadUrl: string, destRoot: string): Promise<void> {
   const res = await fetch(downloadUrl, { headers: { 'User-Agent': hivekuUserAgent() } });
@@ -63,7 +64,17 @@ export async function downloadAndExtract(downloadUrl: string, destRoot: string):
     await pipeline(Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0]), createWriteStream(tarPath));
 
     await fs.mkdir(destRoot, { recursive: true });
-    await tar.x({ file: tarPath, cwd: destRoot });
+    await tar.x({
+      file: tarPath,
+      cwd: destRoot,
+      filter: (entryPath, entry) => {
+        const kind = (entry as { type?: string }).type;
+        if (kind === 'SymbolicLink' || kind === 'Link') return false;
+        const clean = entryPath.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/^\/+/, '');
+        if (!clean || clean.split('/').some((seg) => seg === '..')) return false;
+        return !isIgnoredPath(clean);
+      },
+    });
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
   }

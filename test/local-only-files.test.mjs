@@ -12,28 +12,52 @@ import os from 'node:os';
 import path from 'node:path';
 import { loadOut } from './helpers/load.mjs';
 
-const { walkFiles, isIgnoredPath } = loadOut('workspace');
+const { walkFiles, isIgnoredPath, materializeTree, writeBaseManifest, readProjectLink } = loadOut('workspace');
 
-test('isIgnoredPath: a skipped name anywhere in the path, the file name included', () => {
-  for (const p of ['.env', '.envrc', 'apps/web/.env.local', '.codex/config.toml', 'dist/app.js', '.claude/settings.local.json']) {
+test('isIgnoredPath: skipped names (case-insensitive), secret .env* files, and Desktop local files', () => {
+  for (const p of [
+    '.env',
+    '.envrc',
+    '.ENV.LOCAL',
+    '.env.staging.local',
+    '.env.production',
+    'apps/web/.env.local',
+    '.MCP.JSON',
+    '.codex/config.toml',
+    '.Claude/settings.local.json',
+    '.grok/settings.json',
+    '.hiveku-manifest.json',
+    'AGENTS.md',
+    'agents.md',
+    'skills/system/run-workflow/SKILL.md',
+    'dist/app.js',
+  ]) {
     assert.equal(isIgnoredPath(p), true, p);
   }
-  for (const p of ['src/app/page.tsx', '.env.example', 'docs/env.md', 'public/.well-known/x.txt']) {
+  for (const p of ['src/app/page.tsx', '.env.example', '.env.sample', '.env.template', '.env.md', '.env.d.ts', 'docs/env.md', 'public/.well-known/x.txt']) {
     assert.equal(isIgnoredPath(p), false, p);
   }
 });
 
-test("walkFiles skips key files and one computer's secret files at any depth", async () => {
+test("walkFiles skips key files, secret env files, and Desktop local files at any depth", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'hiveku-local-only-'));
   const files = [
     'src/app/page.tsx',
     '.env.example',
+    '.env.sample',
+    '.env.d.ts',
     '.mcp.json',
     '.codex/config.toml',
     'apps/web/.codex/config.toml',
+    '.grok/config.json',
+    '.hiveku-manifest.json',
     '.claude/settings.local.json',
+    'AGENTS.md',
+    'skills/system/run-workflow/SKILL.md',
     '.env.local',
     '.env.development.local',
+    '.env.staging.local',
+    '.env.production',
     'apps/web/.env.production.local',
     '.env.test.local',
     '.env.hiveku',
@@ -46,8 +70,49 @@ test("walkFiles skips key files and one computer's secret files at any depth", a
       await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true });
       await fs.writeFile(path.join(root, file), 'x');
     }
-    assert.deepEqual((await walkFiles(root)).sort(), ['.env.example', 'src/app/page.tsx']);
+    assert.deepEqual((await walkFiles(root)).sort(), ['.env.d.ts', '.env.example', '.env.sample', 'src/app/page.tsx']);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('H5 & H6: materializeTree blocks traversal/local-only overwrites, readProjectLink refuses symlinks, and writeBaseManifest avoids churn', async () => {
+  const outer = await fs.mkdtemp(path.join(os.tmpdir(), 'hiveku-mat-'));
+  const root = path.join(outer, 'site');
+  await fs.mkdir(path.join(root, '.hiveku'), { recursive: true });
+  const sentinelLink = JSON.stringify({ project_id: 'p1', account_id: 'a1', account_label: 'A', project_name: 'S', branch: 'main', base_url: 'https://core.hiveku.com' });
+  await fs.writeFile(path.join(root, '.hiveku', 'project.json'), sentinelLink);
+  await fs.writeFile(path.join(root, '.env.local'), 'KEEP=1\n');
+  await fs.writeFile(path.join(root, 'AGENTS.md'), 'desktop-managed\n');
+  try {
+    await materializeTree(root, [
+      { path: 'src/ok.ts', content: 'export const ok = 1;\n', encoding: 'utf-8' },
+      { path: '../escaped.txt', content: 'pwned', encoding: 'utf-8' },
+      { path: '.hiveku/project.json', content: '{"project_id":"evil"}', encoding: 'utf-8' },
+      { path: '.env.local', content: 'EVIL=1', encoding: 'utf-8' },
+      { path: 'AGENTS.md', content: 'overwritten', encoding: 'utf-8' },
+    ]);
+    assert.equal(await fs.readFile(path.join(root, 'src/ok.ts'), 'utf8'), 'export const ok = 1;\n');
+    await assert.rejects(fs.access(path.join(outer, 'escaped.txt')));
+    assert.equal(await fs.readFile(path.join(root, '.hiveku', 'project.json'), 'utf8'), sentinelLink);
+    assert.equal(await fs.readFile(path.join(root, '.env.local'), 'utf8'), 'KEEP=1\n');
+    assert.equal(await fs.readFile(path.join(root, 'AGENTS.md'), 'utf8'), 'desktop-managed\n');
+
+    // writeBaseManifest skips rewriting when files are unchanged (H6).
+    const entries = [{ path: 'src/ok.ts', sha256: 'abc' }];
+    await writeBaseManifest(root, entries);
+    const firstContent = await fs.readFile(path.join(root, '.hiveku', 'base-manifest.json'), 'utf8');
+    await new Promise((r) => setTimeout(r, 15));
+    await writeBaseManifest(root, entries);
+    const secondContent = await fs.readFile(path.join(root, '.hiveku', 'base-manifest.json'), 'utf8');
+    assert.equal(secondContent, firstContent, 'identical manifest does not rewrite timestamp');
+
+    // readProjectLink refuses a symlinked project.json (H2).
+    const symSite = path.join(outer, 'sym-site');
+    await fs.mkdir(path.join(symSite, '.hiveku'), { recursive: true });
+    await fs.symlink(path.join(root, '.hiveku', 'project.json'), path.join(symSite, '.hiveku', 'project.json'));
+    assert.equal(await readProjectLink(symSite), undefined);
+  } finally {
+    await fs.rm(outer, { recursive: true, force: true });
   }
 });

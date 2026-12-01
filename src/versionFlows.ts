@@ -27,7 +27,6 @@ import {
   branchBarState,
   branchLabel,
   goBackTargets,
-  liveUpdateSentence,
   needsVersion,
   notVersionedYetSentence,
   onlyNotesChanged,
@@ -40,7 +39,6 @@ import {
   routeErrorOf,
   saveVersion,
   serverCaps,
-  suggestedNameFromStatus,
   versionHistoryPage,
   versionPickItem,
   vcsRollback,
@@ -226,12 +224,8 @@ export interface GoBackContext {
   /** Re-download the tree into the folder after the rollback. */
   pullInto: () => Promise<void>;
   refresh: () => Promise<void>;
-  /** The SEPARATE deploy call, only when the person chose to update the live site. */
-  deployProduction: () => Promise<api.DeployStart>;
 }
 
-export const GO_BACK_AND_UPDATE = 'Go back and update live site';
-export const GO_BACK_ONLY = 'Go back only';
 export const GO_BACK = 'Go back';
 export const FINISH_GOING_BACK = 'Finish going back';
 export const RE_DOWNLOAD = 'Re-download';
@@ -393,20 +387,16 @@ export async function goBackToVersion(ctx: GoBackContext): Promise<GoBackOutcome
 
   const local = await ctx.localChanges().catch(() => 0);
   const detail = [...rollbackPlanLines(dry), ...localChangesLine(local, onMain)].join('\n');
-  const buttons = onMain ? [GO_BACK_AND_UPDATE, GO_BACK_ONLY] : [GO_BACK];
   const choice = await vscode.window.showWarningMessage(
     `Go back to "${targetName}"? Newer versions stay in History.`,
     { modal: true, detail },
-    ...buttons,
+    GO_BACK,
   );
-  if (!choice || !buttons.includes(choice)) return 'cancelled';
-  const updateLive = choice === GO_BACK_AND_UPDATE;
+  if (choice !== GO_BACK) return 'cancelled';
 
   const removed = removedPathsToDelete(dry);
-  let versionId: string | null | undefined;
   try {
-    const applied = await applyRollback(ctx, target, targetName, dry);
-    versionId = applied.version?.id ?? applied.branch?.head_commit_id;
+    await applyRollback(ctx, target, targetName, dry);
   } catch (e) {
     if (!rollbackMayHaveLanded(e)) {
       ctx.log.appendLine(`[rollback] ${ctx.branch} -> ${target.id} refused: ${(e as Error).message}`);
@@ -418,30 +408,12 @@ export async function goBackToVersion(ctx: GoBackContext): Promise<GoBackOutcome
       await ctx.refresh().catch(() => undefined);
       return settled.outcome;
     }
-    versionId = settled.versionId;
     removed.push(...removedPathsToDelete(settled.dry));
   }
 
-  let liveLine = '';
-  if (onMain) {
-    if (updateLive) {
-      try {
-        const res = await ctx.deployProduction();
-        ctx.log.appendLine(
-          `[rollback] production deploy ${res.deployment_id ?? '(no id)'} ${res.status ?? ''}` +
-            `${res.vcs_commit_id ? ` version=${res.vcs_commit_id}` : ''}${res.note ? ` note: ${res.note}` : ''}`,
-        );
-        liveLine = ` ${liveUpdateSentence(res, versionId)}`;
-      } catch (e) {
-        ctx.log.appendLine(`[rollback] production deploy did not start: ${(e as Error).message}`);
-        void vscode.window.showWarningMessage(
-          `Went back, but updating the live site did not start: ${said(e)} Run Hiveku: Deploy… to try again.`,
-        );
-      }
-    } else {
-      liveLine = ' The live site was not changed; deploy production when visitors should see it.';
-    }
-  }
+  const liveLine = onMain
+    ? ' The live site was not changed; publish from Hiveku when visitors should see it.'
+    : '';
 
   // Your site re-downloads as a snapshot extracted over the folder, which
   // never deletes: without this, files the rollback removed stay here, show
@@ -595,72 +567,6 @@ async function alreadyThere(ctx: GoBackContext, where: string, targetName: strin
   }
   await ctx.refresh().catch(() => undefined);
   return 'noop';
-}
-
-// ── D5: the deploy gate ───────────────────────────────────────────────────────
-
-/**
- * Before a deploy: when the tree that ships has changes that are not a version
- * yet, offer to save one first. Returns 'proceed' or 'cancel'. Never blocks on
- * its own failure: a status that cannot be read lets the deploy go ahead. Only
- * the assistant's notes changing is not a reason to ask.
- */
-export async function versionBeforeDeploy(ctx: {
-  client: HivekuMcpClient;
-  projectId: string;
-  /** The branch the tier ships (versions.ts treeThatShips). */
-  tree: string;
-  tier: 'development' | 'staging' | 'production';
-  log: Log;
-}): Promise<'proceed' | 'cancel'> {
-  let caps;
-  try {
-    caps = await serverCaps(ctx.client);
-  } catch {
-    return 'proceed';
-  }
-  if (!caps.status) return 'proceed';
-  let status;
-  try {
-    status = await vcsStatus(ctx.client, ctx.projectId, ctx.tree, { files: true });
-  } catch (e) {
-    ctx.log.appendLine(`[deploy] version status unavailable, deploying as asked: ${plainErrorMessage(e)}`);
-    return 'proceed';
-  }
-  if (!needsVersion(status)) return 'proceed';
-  const summary = status.latest_changes?.summary?.trim();
-  const tierName = ctx.tier.charAt(0).toUpperCase() + ctx.tier.slice(1);
-  const choice = await vscode.window.showWarningMessage(
-    "You have changes that aren't a version yet. Save a version first?",
-    {
-      modal: true,
-      detail:
-        `${tierName} ships ${branchLabel(ctx.tree)}.` +
-        (summary ? ` What changed: ${summary}.` : '') +
-        ' A version lets you go back to exactly what you published.' +
-        (ctx.tier === 'production' && ctx.tree === 'main'
-          ? ' Deploy anyway still saves them first, under a general name.'
-          : ''),
-    },
-    'Save version & deploy',
-    'Deploy anyway',
-  );
-  if (choice === 'Deploy anyway') return 'proceed';
-  if (choice !== 'Save version & deploy') return 'cancel';
-  const name = await askVersionName(`Save a version of ${branchLabel(ctx.tree)} before deploying`, suggestedNameFromStatus(status));
-  if (name === undefined) return 'cancel';
-  try {
-    const result = await saveVersion(ctx.client, ctx.projectId, name, ctx.tree, caps);
-    if (result.outcome === 'saved') ctx.log.appendLine(`[deploy] saved version ${result.commit.id} "${name}" on ${ctx.tree} before deploying`);
-    return 'proceed';
-  } catch (e) {
-    const again = await vscode.window.showWarningMessage(
-      `The version was not saved: ${said(e)} Deploy anyway?`,
-      { modal: true },
-      'Deploy anyway',
-    );
-    return again === 'Deploy anyway' ? 'proceed' : 'cancel';
-  }
 }
 
 // ── D6: the status-bar dot ────────────────────────────────────────────────────

@@ -1,8 +1,8 @@
 {
   "name": "hiveku-vscode",
   "displayName": "Hiveku",
-  "description": "Run entire Hiveku accounts from VS Code with Claude Code: role-based consoles for SEO, PPC, content, sales, outbound and bookkeeping; agency-grade methodology skills; site projects with native source control, deploys and previews; local automations and scheduled briefs.",
-  "version": "0.91.106",
+  "description": "Native Source Control for Hiveku site projects: clone into ~/.hiveku/accounts, diff, commit versions, push, pull, branch, merge, review pull requests, inspect history, and sync .env.local.",
+  "version": "1.0.0",
   "publisher": "hiveku",
   "license": "MIT",
   "icon": "icon.png",
@@ -28,48 +28,54 @@
   "contributes": {
     "commands": [
       {
-        "command": "hiveku.signIn",
-        "title": "Hiveku: Sign In (add account key)"
-      },
-      {
-        "command": "hiveku.setPermissionMode",
-        "title": "Hiveku: Set Claude Code Autonomy…",
-        "icon": "$(unlock)"
-      },
-      {
-        "command": "hiveku.switchAccount",
-        "title": "Hiveku: Switch Account"
-      },
-      {
-        "command": "hiveku.setClaudeCodeAccount",
-        "title": "Hiveku: Set Claude Code Account (point AI at an account)"
-      },
-      {
-        "command": "hiveku.downloadData",
-        "title": "Hiveku: Download Department Data (local files for Claude Code)",
-        "icon": "$(cloud-download)"
-      },
-      {
-        "command": "hiveku.copySetupPrompt",
-        "title": "Hiveku: Connect Integration (copy Claude Code setup prompt)",
+        "command": "hiveku.connect",
+        "title": "Hiveku: Connect Hiveku (sign in via browser)",
         "icon": "$(plug)"
       },
       {
-        "command": "hiveku.newAutomation",
-        "title": "Hiveku: New Local Automation (free cron + worker for Claude Code)",
-        "icon": "$(watch)"
+        "command": "hiveku.signIn",
+        "title": "Hiveku: Sign In with API Key"
+      },
+      {
+        "command": "hiveku.switchAccount",
+        "title": "Hiveku: Filter by Account"
       },
       {
         "command": "hiveku.signOut",
-        "title": "Hiveku: Remove Account (stop monitoring / archive / delete)"
+        "title": "Hiveku: Remove Account"
       },
       {
         "command": "hiveku.restoreAccount",
         "title": "Hiveku: Restore Archived Account"
       },
       {
+        "command": "hiveku.filterAccounts",
+        "title": "Hiveku: Filter Accounts…",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "hiveku.clearAccountFilter",
+        "title": "Hiveku: Clear Account Filter",
+        "icon": "$(filter-filled)"
+      },
+      {
+        "command": "hiveku.refreshTree",
+        "title": "Hiveku: Refresh Projects",
+        "icon": "$(refresh)"
+      },
+      {
         "command": "hiveku.cloneProject",
-        "title": "Hiveku: Download Project…"
+        "title": "Hiveku: Download or Open Project…"
+      },
+      {
+        "command": "hiveku.cloneProjectItem",
+        "title": "Hiveku: Download Project",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "hiveku.openProjectItem",
+        "title": "Hiveku: Open Project",
+        "icon": "$(folder-opened)"
       },
       {
         "command": "hiveku.refresh",
@@ -83,13 +89,24 @@
       },
       {
         "command": "hiveku.pushLocal",
-        "title": "Hiveku: Push Local Changes (reliable: assets + code)",
+        "title": "Hiveku: Push Local Changes (assets + code)",
         "icon": "$(cloud-upload)"
       },
       {
-        "command": "hiveku.annotateReview",
-        "title": "Hiveku: Annotate Review Page (mark up a captured screenshot)",
-        "icon": "$(edit)"
+        "command": "hiveku.pull",
+        "title": "Hiveku: Pull Latest from Hiveku",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "hiveku.checkRemote",
+        "title": "Hiveku: Check for Remote Changes",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "hiveku.discardFile",
+        "title": "Discard Changes",
+        "category": "Hiveku",
+        "icon": "$(discard)"
       },
       {
         "command": "hiveku.showHistory",
@@ -99,15 +116,6 @@
       {
         "command": "hiveku.revert",
         "title": "Hiveku: Go Back to a Version…"
-      },
-      {
-        "command": "hiveku.deploy",
-        "title": "Hiveku: Deploy…",
-        "icon": "$(rocket)"
-      },
-      {
-        "command": "hiveku.pull",
-        "title": "Hiveku: Pull Latest from Hiveku"
       },
       {
         "command": "hiveku.createBranch",
@@ -120,6 +128,14 @@
         "icon": "$(git-branch)"
       },
       {
+        "command": "hiveku.deleteBranch",
+        "title": "Hiveku: Delete Branch…"
+      },
+      {
+        "command": "hiveku.compare",
+        "title": "Hiveku: Compare Branches…"
+      },
+      {
         "command": "hiveku.merge",
         "title": "Hiveku: Merge Branch…"
       },
@@ -129,87 +145,12 @@
         "icon": "$(git-pull-request)"
       },
       {
-        "command": "hiveku.environments",
-        "title": "Hiveku: Environments → Branch…",
-        "icon": "$(server)"
-      },
-      {
         "command": "hiveku.stash",
         "title": "Hiveku: Move Pending Changes to a Branch…"
       },
       {
-        "command": "hiveku.deleteBranch",
-        "title": "Hiveku: Delete Branch…"
-      },
-      {
-        "command": "hiveku.previewBranch",
-        "title": "Hiveku: Preview Branch on Fly…"
-      },
-      {
-        "command": "hiveku.teardownBranchPreview",
-        "title": "Hiveku: Stop Branch Preview…"
-      },
-      {
-        "command": "hiveku.compare",
-        "title": "Hiveku: Compare Branches…"
-      },
-      {
         "command": "hiveku.prune",
         "title": "Hiveku: Prune Branch Storage…"
-      },
-      {
-        "command": "hiveku.refreshTree",
-        "title": "Hiveku: Refresh Projects",
-        "icon": "$(refresh)"
-      },
-      {
-        "command": "hiveku.refreshTasks",
-        "title": "Hiveku: Refresh Tasks",
-        "icon": "$(refresh)"
-      },
-      {
-        "command": "hiveku.filterAccounts",
-        "title": "Hiveku: Filter Accounts…",
-        "icon": "$(filter)"
-      },
-      {
-        "command": "hiveku.clearAccountFilter",
-        "title": "Hiveku: Clear Account Filter",
-        "icon": "$(filter-filled)"
-      },
-      {
-        "command": "hiveku.cloneProjectItem",
-        "title": "Hiveku: Download Project",
-        "icon": "$(cloud-download)"
-      },
-      {
-        "command": "hiveku.connect",
-        "title": "Hiveku: Connect Hiveku (sign in via browser)",
-        "icon": "$(plug)"
-      },
-      {
-        "command": "hiveku.downloadEverything",
-        "title": "Hiveku: Download Everything",
-        "icon": "$(cloud-download)"
-      },
-      {
-        "command": "hiveku.downloadDepartment",
-        "title": "Hiveku: Download Department Knowledge",
-        "icon": "$(cloud-download)"
-      },
-      {
-        "command": "hiveku.downloadType",
-        "title": "Hiveku: Download Knowledge Type"
-      },
-      {
-        "command": "hiveku.chatDepartment",
-        "title": "Hiveku: Chat with Department",
-        "icon": "$(comment-discussion)"
-      },
-      {
-        "command": "hiveku.checkSync",
-        "title": "Hiveku: Check Knowledge Sync",
-        "icon": "$(sync)"
       },
       {
         "command": "hiveku.fileHistory",
@@ -226,41 +167,6 @@
         "icon": "$(discard)"
       },
       {
-        "command": "hiveku.checkRemote",
-        "title": "Hiveku: Check for Remote Changes",
-        "icon": "$(cloud-download)"
-      },
-      {
-        "command": "hiveku.openPreview",
-        "title": "Hiveku: Open Live Preview",
-        "icon": "$(globe)"
-      },
-      {
-        "command": "hiveku.syncPreview",
-        "title": "Hiveku: Sync to Preview",
-        "icon": "$(sync)"
-      },
-      {
-        "command": "hiveku.rebuildPreview",
-        "title": "Hiveku: Rebuild Preview from Saved Project",
-        "icon": "$(debug-restart)"
-      },
-      {
-        "command": "hiveku.previewLogs",
-        "title": "Hiveku: Preview Logs",
-        "icon": "$(output)"
-      },
-      {
-        "command": "hiveku.previewScreenshot",
-        "title": "Hiveku: Preview Screenshot",
-        "icon": "$(device-camera)"
-      },
-      {
-        "command": "hiveku.secrets",
-        "title": "Hiveku: Project Secrets",
-        "icon": "$(key)"
-      },
-      {
         "command": "hiveku.pullEnv",
         "title": "Hiveku: Pull Env to .env.local",
         "icon": "$(cloud-download)"
@@ -269,203 +175,6 @@
         "command": "hiveku.pushEnv",
         "title": "Hiveku: Push .env.local to Hiveku",
         "icon": "$(cloud-upload)"
-      },
-      {
-        "command": "hiveku.database",
-        "title": "Hiveku: Project Database",
-        "icon": "$(database)"
-      },
-      {
-        "command": "hiveku.localSupabase",
-        "title": "Hiveku: Set Up Local Supabase (pull schema + functions)",
-        "icon": "$(database)"
-      },
-      {
-        "command": "hiveku.media",
-        "title": "Hiveku: Project Media",
-        "icon": "$(file-media)"
-      },
-      {
-        "command": "hiveku.mediaGallery",
-        "title": "Hiveku: Media Library (gallery)",
-        "icon": "$(file-media)"
-      },
-      {
-        "command": "hiveku.setup",
-        "title": "Hiveku: Guided Setup",
-        "icon": "$(rocket)"
-      },
-      {
-        "command": "hiveku.dashboard",
-        "title": "Hiveku: Agency Dashboard",
-        "icon": "$(dashboard)"
-      },
-      {
-        "command": "hiveku.newTask",
-        "title": "Hiveku: New Task",
-        "icon": "$(add)"
-      },
-      {
-        "command": "hiveku.completeTask",
-        "title": "Hiveku: Complete Task",
-        "icon": "$(check)"
-      },
-      {
-        "command": "hiveku.runWorkflow",
-        "title": "Hiveku: Run Workflow for Real",
-        "icon": "$(play)"
-      },
-      {
-        "command": "hiveku.toggleWorkflow",
-        "title": "Hiveku: Enable / Disable Workflow",
-        "icon": "$(circle-slash)"
-      },
-      {
-        "command": "hiveku.console",
-        "title": "Hiveku: Open Account Console",
-        "icon": "$(window)"
-      },
-      {
-        "command": "hiveku.helpdesk",
-        "title": "Hiveku: Helpdesk (tickets)",
-        "icon": "$(comment-discussion)"
-      },
-      {
-        "command": "hiveku.openTask",
-        "title": "Hiveku: Open Task Details"
-      },
-      {
-        "command": "hiveku.openWorkspace",
-        "title": "Hiveku: Open Account in New Window (dedicated session)",
-        "icon": "$(empty-window)"
-      },
-      {
-        "command": "hiveku.attention",
-        "title": "Hiveku: What Needs Attention",
-        "icon": "$(bell)"
-      },
-      {
-        "command": "hiveku.operate",
-        "title": "Hiveku: Operate Account (CRM, SEO, Email…)",
-        "icon": "$(layout-panel)"
-      },
-      {
-        "command": "hiveku.projectPanel",
-        "title": "Hiveku: Project Panel (deploys, DB, CMS, domains…)",
-        "icon": "$(server-environment)"
-      },
-      {
-        "command": "hiveku.consoleOpen",
-        "title": "Hiveku: Open in Account Console"
-      },
-      {
-        "command": "hiveku.refreshConsole",
-        "title": "Hiveku: Refresh Account Console",
-        "icon": "$(refresh)"
-      },
-      {
-        "command": "hiveku.consoleDownloadDept",
-        "title": "Hiveku: Download This Department",
-        "icon": "$(cloud-download)"
-      },
-      {
-        "command": "hiveku.openSite",
-        "title": "Hiveku: Open Site…",
-        "icon": "$(globe)"
-      },
-      {
-        "command": "hiveku.openSiteEnv",
-        "title": "Hiveku: Open Environment"
-      },
-      {
-        "command": "hiveku.showEnvLogs",
-        "title": "Hiveku: Show Environment Logs",
-        "icon": "$(output)"
-      },
-      {
-        "command": "hiveku.envLogs",
-        "title": "Hiveku: Environment Logs…",
-        "icon": "$(output)"
-      },
-      {
-        "command": "hiveku.setRole",
-        "title": "Hiveku: Set Role (how you run this account)"
-      },
-      {
-        "command": "hiveku.syncCommands",
-        "title": "Hiveku: Sync Account Commands and Skills (to Claude Code)"
-      },
-      {
-        "command": "hiveku.consoleShowAll",
-        "title": "Hiveku: Toggle All Departments (Account Console)"
-      },
-      {
-        "command": "hiveku.whichAccount",
-        "title": "Hiveku: Which Account Is This? (session identity check)"
-      },
-      {
-        "command": "hiveku.autoRefresh",
-        "title": "Hiveku: Keep Data Fresh (auto-refresh hiveku-data)"
-      },
-      {
-        "command": "hiveku.installCadence",
-        "title": "Hiveku: Install Agency Cadence (scheduled brief / weekly / report)"
-      },
-      {
-        "command": "hiveku.setRootFolder",
-        "title": "Hiveku: Set Root Folder (where all accounts are stored)",
-        "icon": "$(root-folder)"
-      },
-      {
-        "command": "hiveku.openDeptWindow",
-        "title": "Hiveku: Open Department Session",
-        "icon": "$(empty-window)"
-      },
-      {
-        "command": "hiveku.refreshSetup",
-        "title": "Hiveku: Refresh Setup (commands + CLAUDE.md, no code download)",
-        "icon": "$(sync)"
-      },
-      {
-        "command": "hiveku.setupCodex",
-        "title": "Hiveku: Set Up Codex Support (AGENTS.md + MCP for OpenAI Codex)"
-      },
-      {
-        "command": "hiveku.openProjectEnv",
-        "title": "Hiveku: Open Project .env",
-        "icon": "$(key)"
-      },
-      {
-        "command": "hiveku.projectDatabase",
-        "title": "Hiveku: Browse Project Database",
-        "icon": "$(database)"
-      },
-      {
-        "command": "hiveku.discardFile",
-        "title": "Discard Changes",
-        "category": "Hiveku",
-        "icon": "$(discard)"
-      },
-      {
-        "command": "hiveku.searchConsole",
-        "title": "Hiveku: Search Accounts…",
-        "category": "Hiveku",
-        "icon": "$(search)"
-      },
-      {
-        "command": "hiveku.accountMemoryOpen",
-        "title": "Hiveku: Open About Your Business (read-only)",
-        "icon": "$(book)"
-      },
-      {
-        "command": "hiveku.accountMemoryEditOnDashboard",
-        "title": "Hiveku: Edit About Your Business on the Memory Page",
-        "icon": "$(link-external)"
-      },
-      {
-        "command": "hiveku.openMemory",
-        "title": "Hiveku: Open Memory",
-        "icon": "$(link-external)"
       }
     ],
     "viewsContainers": {
@@ -482,22 +191,14 @@
         {
           "id": "hiveku.projects",
           "name": "Projects"
-        },
-        {
-          "id": "hiveku.console",
-          "name": "Account Console"
         }
       ]
     },
     "viewsWelcome": [
       {
         "view": "hiveku.projects",
-        "contents": "Run your Hiveku accounts from the editor: projects, departments, media, and Claude scoped per account.\n[Guided Setup](command:hiveku.setup)\n\n[Connect Hiveku](command:hiveku.connect)\n\nPrefer to paste an API key?\n[Sign in with a key](command:hiveku.signIn)",
+        "contents": "Connect a Hiveku account to clone and sync site projects under ~/.hiveku/accounts/.\n[Connect Hiveku](command:hiveku.connect)\n\nPrefer to paste an API key?\n[Sign in with API Key](command:hiveku.signIn)",
         "when": "!hiveku.signedIn"
-      },
-      {
-        "view": "hiveku.console",
-        "contents": "No connected accounts yet.\nThe Account Console shows each client's departments, data and actions.\n[Connect Hiveku](command:hiveku.connect)\n\nPrefer to paste an API key?\n[Sign in with a key](command:hiveku.signIn)"
       }
     ],
     "menus": {
@@ -513,7 +214,7 @@
           "when": "scmProvider == hiveku"
         },
         {
-          "command": "hiveku.annotateReview",
+          "command": "hiveku.pull",
           "group": "navigation",
           "when": "scmProvider == hiveku"
         },
@@ -528,152 +229,80 @@
           "when": "scmProvider == hiveku"
         },
         {
-          "command": "hiveku.deploy",
-          "group": "navigation",
+          "command": "hiveku.checkRemote",
+          "group": "1_sync",
           "when": "scmProvider == hiveku"
         },
         {
           "command": "hiveku.createBranch",
-          "group": "1_hiveku",
+          "group": "2_branches",
+          "when": "scmProvider == hiveku"
+        },
+        {
+          "command": "hiveku.compare",
+          "group": "2_branches",
           "when": "scmProvider == hiveku"
         },
         {
           "command": "hiveku.merge",
-          "group": "1_hiveku",
+          "group": "2_branches",
           "when": "scmProvider == hiveku"
         },
         {
           "command": "hiveku.pullRequests",
-          "when": "scmProvider == hiveku",
-          "group": "1_hiveku"
-        },
-        {
-          "command": "hiveku.environments",
-          "when": "scmProvider == hiveku",
-          "group": "1_hiveku"
+          "group": "2_branches",
+          "when": "scmProvider == hiveku"
         },
         {
           "command": "hiveku.stash",
-          "when": "scmProvider == hiveku",
-          "group": "2_hiveku"
+          "group": "2_branches",
+          "when": "scmProvider == hiveku"
         },
         {
           "command": "hiveku.deleteBranch",
-          "when": "scmProvider == hiveku",
-          "group": "2_hiveku"
-        },
-        {
-          "command": "hiveku.compare",
-          "group": "1_hiveku",
-          "when": "scmProvider == hiveku"
-        },
-        {
-          "command": "hiveku.previewBranch",
-          "group": "1_hiveku",
-          "when": "scmProvider == hiveku"
-        },
-        {
-          "command": "hiveku.teardownBranchPreview",
-          "group": "1_hiveku",
+          "group": "2_branches",
           "when": "scmProvider == hiveku"
         },
         {
           "command": "hiveku.showHistory",
-          "group": "2_hiveku",
-          "when": "scmProvider == hiveku"
-        },
-        {
-          "command": "hiveku.prune",
-          "group": "2_hiveku",
+          "group": "3_history",
           "when": "scmProvider == hiveku"
         },
         {
           "command": "hiveku.revert",
-          "group": "2_hiveku",
+          "group": "3_history",
           "when": "scmProvider == hiveku"
         },
         {
-          "command": "hiveku.pull",
-          "group": "2_hiveku",
-          "when": "scmProvider == hiveku"
-        },
-        {
-          "command": "hiveku.checkRemote",
-          "group": "navigation",
-          "when": "scmProvider == hiveku"
-        },
-        {
-          "command": "hiveku.projectPanel",
-          "group": "3_resources",
-          "when": "scmProvider == hiveku"
-        },
-        {
-          "command": "hiveku.openPreview",
-          "group": "3_resources",
-          "when": "scmProvider == hiveku"
-        },
-        {
-          "command": "hiveku.syncPreview",
-          "group": "3_resources",
-          "when": "scmProvider == hiveku"
-        },
-        {
-          "command": "hiveku.rebuildPreview",
-          "group": "3_resources",
-          "when": "scmProvider == hiveku"
-        },
-        {
-          "command": "hiveku.previewLogs",
-          "group": "3_resources",
-          "when": "scmProvider == hiveku"
-        },
-        {
-          "command": "hiveku.previewScreenshot",
-          "group": "3_resources",
-          "when": "scmProvider == hiveku"
-        },
-        {
-          "command": "hiveku.secrets",
-          "group": "3_resources",
+          "command": "hiveku.prune",
+          "group": "3_history",
           "when": "scmProvider == hiveku"
         },
         {
           "command": "hiveku.pullEnv",
-          "group": "3_resources",
+          "group": "4_env",
           "when": "scmProvider == hiveku"
         },
         {
           "command": "hiveku.pushEnv",
-          "group": "3_resources",
-          "when": "scmProvider == hiveku"
-        },
-        {
-          "command": "hiveku.database",
-          "group": "3_resources",
-          "when": "scmProvider == hiveku"
-        },
-        {
-          "command": "hiveku.media",
-          "group": "3_resources",
-          "when": "scmProvider == hiveku"
-        },
-        {
-          "command": "hiveku.openSite",
-          "group": "1_hiveku",
-          "when": "scmProvider == hiveku"
-        },
-        {
-          "command": "hiveku.envLogs",
-          "group": "1_hiveku",
+          "group": "4_env",
           "when": "scmProvider == hiveku"
         }
       ],
-      "view/title": [
+      "scm/resourceState/context": [
         {
-          "command": "hiveku.setPermissionMode",
-          "when": "view == hiveku.projects || view == hiveku.console",
-          "group": "navigation@9"
-        },
+          "command": "hiveku.discardFile",
+          "group": "inline",
+          "when": "scmProvider == hiveku && scmResourceGroup == changes"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "hiveku.fileHistory",
+          "group": "navigation"
+        }
+      ],
+      "view/title": [
         {
           "command": "hiveku.filterAccounts",
           "when": "view == hiveku.projects",
@@ -685,27 +314,17 @@
           "group": "navigation@1"
         },
         {
-          "command": "hiveku.dashboard",
-          "when": "view == hiveku.projects",
-          "group": "navigation"
-        },
-        {
-          "command": "hiveku.attention",
-          "when": "view == hiveku.projects",
-          "group": "navigation"
-        },
-        {
           "command": "hiveku.connect",
           "when": "view == hiveku.projects",
-          "group": "navigation"
+          "group": "navigation@2"
         },
         {
           "command": "hiveku.refreshTree",
           "when": "view == hiveku.projects",
-          "group": "navigation"
+          "group": "navigation@3"
         },
         {
-          "command": "hiveku.connect",
+          "command": "hiveku.cloneProject",
           "when": "view == hiveku.projects",
           "group": "1_accounts"
         },
@@ -715,96 +334,21 @@
           "group": "1_accounts"
         },
         {
-          "command": "hiveku.switchAccount",
-          "when": "view == hiveku.projects",
-          "group": "1_accounts"
-        },
-        {
           "command": "hiveku.signOut",
           "when": "view == hiveku.projects",
           "group": "1_accounts"
         },
         {
-          "command": "hiveku.cloneProject",
+          "command": "hiveku.restoreAccount",
           "when": "view == hiveku.projects",
           "group": "1_accounts"
-        },
-        {
-          "command": "hiveku.connect",
-          "when": "view == hiveku.console",
-          "group": "navigation@1"
-        },
-        {
-          "command": "hiveku.attention",
-          "when": "view == hiveku.console",
-          "group": "navigation@2"
-        },
-        {
-          "command": "hiveku.refreshConsole",
-          "when": "view == hiveku.console",
-          "group": "navigation@3"
-        },
-        {
-          "command": "hiveku.clearAccountFilter",
-          "when": "view == hiveku.console",
-          "group": "navigation@8"
-        },
-        {
-          "command": "hiveku.searchConsole",
-          "when": "view == hiveku.console",
-          "group": "navigation@0"
         }
       ],
       "view/item/context": [
         {
-          "command": "hiveku.openDeptWindow",
-          "when": "view == hiveku.console && viewItem == hivekuConsoleDept",
-          "group": "inline@0"
-        },
-        {
-          "command": "hiveku.console",
-          "when": "view == hiveku.projects && viewItem == hivekuAccount",
+          "command": "hiveku.openProjectItem",
+          "when": "view == hiveku.projects && viewItem == hivekuProjectLocal",
           "group": "inline"
-        },
-        {
-          "command": "hiveku.helpdesk",
-          "when": "view == hiveku.projects && viewItem == hivekuAccount",
-          "group": "1_account"
-        },
-        {
-          "command": "hiveku.operate",
-          "when": "view == hiveku.projects && viewItem == hivekuAccount",
-          "group": "1_account"
-        },
-        {
-          "command": "hiveku.downloadData",
-          "when": "view == hiveku.projects && viewItem == hivekuAccount",
-          "group": "1_account"
-        },
-        {
-          "command": "hiveku.copySetupPrompt",
-          "when": "view == hiveku.projects && viewItem == hivekuAccount",
-          "group": "1_account"
-        },
-        {
-          "command": "hiveku.openWorkspace",
-          "when": "view == hiveku.projects && viewItem == hivekuAccount",
-          "group": "1_account"
-        },
-        {
-          "command": "hiveku.mediaGallery",
-          "when": "view == hiveku.projects && viewItem == hivekuAccount",
-          "group": "1_account"
-        },
-        {
-          "command": "hiveku.downloadEverything",
-          "when": "view == hiveku.projects && viewItem == hivekuAccount",
-          "group": "1_account"
-        },
-        {
-          "command": "hiveku.checkSync",
-          "when": "view == hiveku.projects && viewItem == hivekuAccount",
-          "group": "1_account"
         },
         {
           "command": "hiveku.cloneProjectItem",
@@ -812,141 +356,23 @@
           "group": "inline"
         },
         {
-          "command": "hiveku.completeTask",
-          "when": "view == hiveku.projects && viewItem == hivekuTask",
-          "group": "inline"
-        },
-        {
-          "command": "hiveku.downloadData",
-          "when": "view == hiveku.console && viewItem == hivekuConsoleAccount",
-          "group": "inline"
-        },
-        {
-          "command": "hiveku.consoleDownloadDept",
-          "when": "view == hiveku.console && viewItem == hivekuConsoleDept",
-          "group": "inline"
-        },
-        {
-          "command": "hiveku.openSite",
-          "when": "view == hiveku.projects && viewItem == hivekuProject",
-          "group": "inline@0"
-        },
-        {
-          "command": "hiveku.openSite",
-          "when": "view == hiveku.projects && viewItem == hivekuProjectWebflow",
-          "group": "inline@0"
-        },
-        {
-          "command": "hiveku.showEnvLogs",
-          "when": "view == hiveku.projects && viewItem == hivekuSiteEnv",
-          "group": "inline"
-        },
-        {
-          "command": "hiveku.rebuildPreview",
-          "when": "view == hiveku.projects && viewItem == hivekuSiteEnv",
-          "group": "hiveku@1"
-        },
-        {
-          "command": "hiveku.setRole",
-          "when": "view == hiveku.console && viewItem == hivekuConsoleAccount",
-          "group": "1_role@0"
-        },
-        {
-          "command": "hiveku.syncCommands",
-          "when": "view == hiveku.console && viewItem == hivekuConsoleAccount",
-          "group": "1_role@1"
-        },
-        {
-          "command": "hiveku.openMemory",
-          "when": "view == hiveku.console && viewItem == hivekuConsoleAccount",
-          "group": "1_role@2"
-        },
-        {
-          "command": "hiveku.autoRefresh",
-          "when": "view == hiveku.console && viewItem == hivekuConsoleAccount",
-          "group": "2_data@0"
-        },
-        {
-          "command": "hiveku.installCadence",
-          "when": "view == hiveku.console && viewItem == hivekuConsoleAccount",
-          "group": "2_data@1"
-        },
-        {
-          "command": "hiveku.openWorkspace",
+          "command": "hiveku.signOut",
           "when": "view == hiveku.projects && viewItem == hivekuAccount",
-          "group": "inline@0"
-        },
-        {
-          "command": "hiveku.openWorkspace",
-          "when": "view == hiveku.console && viewItem == hivekuConsoleAccount",
-          "group": "inline@0"
-        },
-        {
-          "command": "hiveku.openWorkspace",
-          "when": "view == hiveku.console && viewItem == hivekuConsoleAccount",
-          "group": "0_open@0"
-        },
-        {
-          "command": "hiveku.newTask",
-          "when": "view == hiveku.console && viewItem == hivekuConsoleSection.tasks",
-          "group": "inline"
-        },
-        {
-          "command": "hiveku.accountMemoryEditOnDashboard",
-          "when": "view == hiveku.console && viewItem == hivekuConsoleAccountMemory",
-          "group": "inline"
-        },
-        {
-          "command": "hiveku.accountMemoryOpen",
-          "when": "view == hiveku.console && viewItem == hivekuConsoleAccountMemory",
-          "group": "0_open@0"
-        },
-        {
-          "command": "hiveku.accountMemoryEditOnDashboard",
-          "when": "view == hiveku.console && viewItem == hivekuConsoleAccountMemory",
-          "group": "0_open@1"
-        },
-        {
-          "command": "hiveku.accountMemoryEditOnDashboard",
-          "when": "view == hiveku.console && viewItem == hivekuConsoleAccountMemorySuggestion",
-          "group": "inline"
-        }
-      ],
-      "editor/context": [
-        {
-          "command": "hiveku.fileHistory",
-          "when": "resourceScheme == file",
-          "group": "9_hiveku"
+          "group": "1_account"
         }
       ],
       "commandPalette": [
         {
-          "command": "hiveku.openTask",
-          "when": "false"
-        },
-        {
           "command": "hiveku.cloneProjectItem",
           "when": "false"
         },
         {
-          "command": "hiveku.refreshTree",
+          "command": "hiveku.openProjectItem",
           "when": "false"
         },
         {
-          "command": "hiveku.downloadType",
+          "command": "hiveku.discardFile",
           "when": "false"
-        },
-        {
-          "command": "hiveku.downloadDepartment",
-          "when": "false"
-        },
-        {
-          "command": "hiveku.downloadEverything",
-          "when": "hiveku.signedIn"
-        },
-        {
-          "command": "hiveku.chatDepartment",
-          "when": "hiveku.signedIn"
         },
         {
           "command": "hiveku.openFileVersionDiff",
@@ -955,56 +381,6 @@
         {
           "command": "hiveku.restoreFileVersion",
           "when": "false"
-        },
-        {
-          "command": "hiveku.completeTask",
-          "when": "false"
-        },
-        {
-          "command": "hiveku.runWorkflow",
-          "when": "false"
-        },
-        {
-          "command": "hiveku.toggleWorkflow",
-          "when": "false"
-        },
-        {
-          "command": "hiveku.consoleOpen",
-          "when": "false"
-        },
-        {
-          "command": "hiveku.consoleDownloadDept",
-          "when": "false"
-        },
-        {
-          "command": "hiveku.openSiteEnv",
-          "when": "false"
-        },
-        {
-          "command": "hiveku.showEnvLogs",
-          "when": "false"
-        },
-        {
-          "command": "hiveku.consoleShowAll",
-          "when": "false"
-        },
-        {
-          "command": "hiveku.discardFile",
-          "when": "false"
-        }
-      ],
-      "scm/resourceState/context": [
-        {
-          "command": "hiveku.discardFile",
-          "when": "scmProvider == hiveku",
-          "group": "inline"
-        }
-      ],
-      "editor/title": [
-        {
-          "command": "hiveku.accountMemoryEditOnDashboard",
-          "when": "resourceScheme == hiveku && resourcePath =~ /^\\/account-memory\\//",
-          "group": "navigation"
         }
       ]
     },
@@ -1013,20 +389,20 @@
       "properties": {
         "hiveku.baseUrl": {
           "type": "string",
+          "scope": "machine",
           "default": "https://core.hiveku.com",
-          "description": "Base URL of the Hiveku MCP server (the /mcp endpoint is appended). SECURITY: machine-scoped on purpose. This decides where the account Bearer key is sent, so a workspace .vscode/settings.json must NOT be able to override it and redirect keys to another host.",
-          "scope": "machine"
+          "description": "Hiveku MCP endpoint base URL (machine-scoped so untrusted workspace settings cannot redirect your API key)."
         },
         "hiveku.appUrl": {
           "type": "string",
+          "scope": "machine",
           "default": "https://app.hiveku.com",
-          "description": "Base URL of the Hiveku web app (used by the browser Connect flow). SECURITY: machine-scoped on purpose. This decides where the account Bearer key is sent, so a workspace .vscode/settings.json must NOT be able to override it and redirect keys to another host.",
-          "scope": "machine"
+          "description": "Hiveku web app URL for Connect OAuth, key standing checks, and pull request links (machine-scoped for security)."
         },
         "hiveku.includeAssetsOnDownload": {
           "type": "boolean",
           "default": true,
-          "description": "Include binary assets (images, fonts, etc.) when downloading a project."
+          "description": "Include project image/font/video assets when downloading or pulling main."
         },
         "hiveku.push.saveVersion": {
           "type": "string",
@@ -1035,128 +411,18 @@
             "auto",
             "never"
           ],
-          "enumDescriptions": [
-            "After a push that fully lands, ask for a version name (prefilled from what changed, or from the Source Control box).",
-            "After a push that fully lands, save a version straight away, named from the Source Control box or from what changed.",
-            "Never save a version after a push. Save one any time with Hiveku: Save a Version; publishing Your site to production also saves its changes as a version first."
-          ],
           "default": "ask",
-          "markdownDescription": "Whether **Push Local Changes** also saves the push as a version you can go back to. Only a push where every file landed is saved; a partial push never is. Needs a Hiveku server with versions on Your site (older servers keep the previous behaviour)."
-        },
-        "hiveku.workspaceRoot": {
-          "type": "string",
-          "default": "",
-          "description": "Folder where Hiveku keeps your accounts + projects. Each account gets a subfolder, and projects nest under it (<root>/<account>/<project>). Leave blank to be prompted per account. Set via Hiveku: Guided Setup."
-        },
-        "hiveku.rootFolder": {
-          "type": "string",
-          "default": "",
-          "description": "The Hiveku root folder. Every connected account gets its own folder here (sites, data, knowledge, briefs). Set once via \"Hiveku: Set Root Folder\"."
-        },
-        "hiveku.claudeCodePermissionMode": {
-          "type": "string",
-          "enum": [
-            "acceptEdits",
-            "bypassPermissions",
-            "default"
-          ],
-          "enumDescriptions": [
-            "Auto-approve file edits and safe in-folder commands; still ask before deploys, git push, network, and Hiveku writes. Recommended.",
-            "Autonomous: skip permission prompts (Claude Code runs account/site work without asking), except the tools that turn ads on or restart them and the ones that switch a workflow on, which always ask. Your .env*.local deny rule still blocks secret reads. Use when you trust Claude Code to operate an account end-to-end.",
-            "Ask before every edit and command (most cautious)."
-          ],
-          "default": "acceptEdits",
-          "markdownDescription": "How much autonomy Claude Code gets in Hiveku account/site workspaces. Written into each scaffolded folder's `.claude/settings.json` (`permissions.defaultMode`, for terminal Claude Code) and `.vscode/settings.json` (`claudeCode.initialPermissionMode`, for the Claude Code VS Code extension). Run **Hiveku: Refresh Setup** after changing this to apply it to already-open folders. The `.env*.local` deny rule is always enforced, even in `bypassPermissions`, and the tools that turn ads on or restart them (and start spend), and the ones that switch a workflow on, always ask first, in every mode."
-        },
-        "hiveku.codexSupport": {
-          "type": "boolean",
-          "default": false,
-          "markdownDescription": "Also scaffold OpenAI Codex support into Hiveku folders: `AGENTS.md`, a project-scoped `.codex/config.toml` carrying the folder's Hiveku MCP server + account key, and `.agents/skills/*` mirrors of every /hiveku-* command, so the Codex CLI / IDE extension works the same as Claude Code. Enable via **Hiveku: Set Up Codex Support** (it also offers to pre-trust your folders in `~/.codex/config.toml`, which Codex requires before loading project config)."
-        },
-        "hiveku.sandboxWorkspace": {
-          "type": "boolean",
-          "default": false,
-          "markdownDescription": "Sandbox each Hiveku account folder at the OS level, so Claude Code's **terminal commands physically cannot write outside that account's folder** (the per-session temp and the package caches `~/.npm`, `~/.cache`, `~/Library/Caches` stay writable so installs still work).\n\nThis is the only hard guarantee of per-account siloing: permission rules bind the edit tools, but a shell command like `tar czf /tmp/x.tar.gz` is only stopped by the sandbox. Recommended when one machine works many accounts.\n\nOff by default because it constrains every subprocess. Turn it on, then run **Hiveku: Refresh Setup** and confirm your builds still pass."
+          "description": "After a push finishes, whether to save it as a named version: ask (prompt with a suggested name), auto (save automatically), or never."
         }
       }
-    },
-    "walkthroughs": [
-      {
-        "id": "hiveku.gettingStarted",
-        "title": "Run your accounts from VS Code",
-        "description": "Five steps from install to an agency-grade Claude Code session.",
-        "steps": [
-          {
-            "id": "root",
-            "title": "Set your Hiveku root folder",
-            "description": "All accounts and their content live under one folder you choose.\n[Set Root Folder](command:hiveku.setRootFolder)",
-            "media": {
-              "markdown": "media/walkthrough/root.md"
-            },
-            "completionEvents": [
-              "onCommand:hiveku.setRootFolder"
-            ]
-          },
-          {
-            "id": "connect",
-            "title": "Connect an account",
-            "description": "Sign in via the browser and select the account.\n[Connect Hiveku](command:hiveku.connect)",
-            "media": {
-              "markdown": "media/walkthrough/connect.md"
-            },
-            "completionEvents": [
-              "onCommand:hiveku.connect"
-            ]
-          },
-          {
-            "id": "role",
-            "title": "Pick your role",
-            "description": "Tailors the console and generates your Claude Code commands.\n[Set Role](command:hiveku.setRole)",
-            "media": {
-              "markdown": "media/walkthrough/role.md"
-            },
-            "completionEvents": [
-              "onCommand:hiveku.setRole"
-            ]
-          },
-          {
-            "id": "window",
-            "title": "Open a dedicated window",
-            "description": "One window per account - clean parallel sessions.\n[Open Account in New Window](command:hiveku.openWorkspace)",
-            "media": {
-              "markdown": "media/walkthrough/window.md"
-            },
-            "completionEvents": [
-              "onCommand:hiveku.openWorkspace"
-            ]
-          },
-          {
-            "id": "claude",
-            "title": "Work with Claude Code",
-            "description": "Start every session with /hiveku-daily.",
-            "media": {
-              "markdown": "media/walkthrough/claude.md"
-            }
-          }
-        ]
-      }
-    ]
+    }
   },
   "scripts": {
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "vscode:prepublish": "npm run check:permissions && npm run check:connect-departments && npm run check:skills && npm run gen:registry && npm run check:manifest-tools && npm run compile && npm run check:generated-scripts",
-    "check:permissions": "node scripts/check-permission-rules.mjs",
-    "check:connect-departments": "node --import ./scripts/register-ts.mjs scripts/check-connect-departments.mjs",
-    "gen:registry": "node --import ./scripts/register-ts.mjs scripts/gen-dept-manifest.mjs",
-    "check:registry": "npm run gen:registry && node --import ./scripts/register-ts.mjs scripts/check-dept-manifest-drift.mjs && npm run check:manifest-tools",
-    "check:manifest-tools": "node scripts/check-dept-manifest-tools.mjs",
-    "sync:registry": "npm run gen:registry && cp src/dept-manifest.json ../hiveku-claude-plugin/lib/dept-manifest.json && npm run check:registry",
-    "gen:skills": "node scripts/gen-agency-skills.mjs",
-    "check:skills": "node scripts/check-agency-skills-drift.mjs",
-    "sync:skills": "npm run gen:skills && npm run check:skills",
-    "check:generated-scripts": "node scripts/check-generated-scripts.mjs",
-    "test": "npm run compile && node --test \"test/*.test.mjs\""
+    "check:vcs-helpers": "node --import ./scripts/register-ts.mjs scripts/check-vcs-helpers.mjs",
+    "vscode:prepublish": "npm run compile && npm run check:vcs-helpers",
+    "test": "npm run compile && npm run check:vcs-helpers && node --test \"test/*.test.mjs\""
   },
   "dependencies": {
     "tar": "^7.4.3"

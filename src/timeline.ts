@@ -37,7 +37,7 @@ export function registerFileHistory(
 
   context.subscriptions.push(
     vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, diffProvider),
-    vscode.commands.registerCommand('hiveku.fileHistory', () => showHistory(resolve, clientFor)),
+    vscode.commands.registerCommand('hiveku.fileHistory', (uri?: vscode.Uri) => showHistory(resolve, clientFor, uri)),
     vscode.commands.registerCommand('hiveku.openFileVersionDiff', (arg: ResolvedFile & { version: number }) =>
       openDiff(arg),
     ),
@@ -50,13 +50,14 @@ export function registerFileHistory(
 async function showHistory(
   resolve: FileResolver,
   clientFor: (accountId: string) => Promise<HivekuMcpClient>,
+  uri?: vscode.Uri,
 ): Promise<void> {
-  const editor = vscode.window.activeTextEditor;
-  if (!editor) {
+  const docUri = uri ?? vscode.window.activeTextEditor?.document.uri;
+  if (!docUri) {
     vscode.window.showInformationMessage('Open a file from a downloaded Hiveku project first.');
     return;
   }
-  const target = resolve(editor.document.uri);
+  const target = resolve(docUri);
   if (!target) {
     vscode.window.showInformationMessage('This file is not in a downloaded Hiveku project.');
     return;
