@@ -310,10 +310,6 @@ describe('D4: going back to a version', () => {
       localChanges: async () => extra.local ?? 0,
       pullInto: async () => order.push('pull'),
       refresh: async () => order.push('refresh'),
-      deployProduction: async () => {
-        order.push('deploy');
-        return extra.deploy ?? { deployment_id: 'd1', status: 'queued' };
-      },
     };
   }
 
@@ -330,7 +326,7 @@ describe('D4: going back to a version', () => {
     };
   }
 
-  test('"Go back and update live site" is the first button; apply uses the preview head; deploy is a separate, later call', async () => {
+  test('apply uses the preview head, never triggers deploy, and re-downloads locally', async () => {
     const order = [];
     let modal;
     answers({
@@ -341,37 +337,19 @@ describe('D4: going back to a version', () => {
       },
     });
     const c = client(NEW_TOOLS, rollbackAnswers(order));
-    assert.equal(await flows.goBackToVersion(ctx(c, order, 'main', { deploy: { deployment_id: 'd1', status: 'queued', vcs_commit_id: 'v2' } })), 'applied');
-    assert.deepEqual(modal.buttons, ['Go back and update live site', 'Go back only']);
+    assert.equal(await flows.goBackToVersion(ctx(c, order, 'main')), 'applied');
+    assert.deepEqual(modal.buttons, ['Go back']);
     assert.match(modal.msg, /^Go back to "Before the sale"\? Newer versions stay in History\.$/);
     assert.match(modal.opts.detail, /2 files go back/);
-    assert.deepEqual(order, ['dry', 'apply', 'deploy', 'pull', 'refresh']);
+    assert.deepEqual(order, ['dry', 'apply', 'pull', 'refresh']);
     const apply = c.seen.find((s) => s.name === 'project_vcs_rollback' && s.args.dry_run === false);
     assert.deepEqual(apply.args, { project_id: 'p1', commit_id: 't1', dry_run: false, expected_head_commit_id: 'head', expected_live_fingerprint: 'f'.repeat(64) });
     const dryCall = c.seen.find((s) => s.name === 'project_vcs_rollback');
     assert.equal(dryCall.args.dry_run, true, 'the preview sends dry_run explicitly');
     const said = calls.infos.at(-1)[0];
-    assert.match(said, /The live site is updating\./, 'the deploy shipped the version the rollback made');
+    assert.match(said, /The live site was not changed; publish from Hiveku when visitors should see it\./);
     assert.match(said, /To undo it, go back to the version before it \(Hiveku: Go Back to a Version…\)\./);
     assert.doesNotMatch(said, /from History/, 'History is a read-only list');
-  });
-
-  test('a deploy that does not report shipping that version relays its note instead of "updating"', async () => {
-    const order = [];
-    answers({ pick: (i) => i[0], warning: (_m, _o, ...b) => b[0] });
-    const note = 'Publishing your current files. They could not be saved as a version first, so this publish is not linked to a version.';
-    const c = client(NEW_TOOLS, rollbackAnswers(order));
-    await flows.goBackToVersion(ctx(c, order, 'main', { deploy: { deployment_id: 'd1', status: 'queued', note } }));
-    const said = calls.infos.at(-1)[0];
-    assert.ok(said.includes(note));
-    assert.doesNotMatch(said, /The live site is updating/);
-    // GitHub-connected: no version fields and no note at all.
-    resetCalls();
-    const order2 = [];
-    answers({ pick: (i) => i[0], warning: (_m, _o, ...b) => b[0] });
-    const c2 = client(NEW_TOOLS, rollbackAnswers(order2));
-    await flows.goBackToVersion(ctx(c2, order2, 'main', { deploy: { deployment_id: 'd2', status: 'queued' } }));
-    assert.match(calls.infos.at(-1)[0], /did not confirm it ships the version you went back to/);
   });
 
   test('the picker lists this branch\'s restorable versions except the current one, as name · who · when', async () => {
@@ -421,9 +399,9 @@ describe('D4: going back to a version', () => {
     assert.equal(calls.picks.at(-1)[0].filter((i) => i.entry).length, 101, 'older versions are added below the newer ones');
   });
 
-  test('"Go back only" never deploys', async () => {
+  test('going back never deploys', async () => {
     const order = [];
-    answers({ pick: (i) => i[0], warning: (_m, _o, ...b) => b[1] });
+    answers({ pick: (i) => i[0], warning: (_m, _o, ...b) => b[0] });
     const c = client(NEW_TOOLS, rollbackAnswers(order));
     await flows.goBackToVersion(ctx(c, order));
     assert.deepEqual(order, ['dry', 'apply', 'pull', 'refresh']);
@@ -472,7 +450,7 @@ describe('D4: going back to a version', () => {
       },
     };
     const order = [];
-    answers({ pick: (i) => i[0], warning: (_m, _o, ...b) => b[1] });
+    answers({ pick: (i) => i[0], warning: (_m, _o, ...b) => b[0] });
     const c = client(NEW_TOOLS, rollbackAnswers(order, applied, removing));
     const context = ctx(c, order, 'main', { root });
     context.pullInto = async () => {
@@ -491,7 +469,7 @@ describe('D4: going back to a version', () => {
     const root = await tmpRoot();
     const many = { data: { ...dry.data, changes: { files: { changed: 0, removed: 700, added_back: 0 }, entries: [{ path: 'a.txt', status: 'removed' }], truncated: true, pages: [], hidden: 0 } } };
     const order = [];
-    answers({ pick: (i) => i[0], warning: (_m, _o, ...b) => b[1] });
+    answers({ pick: (i) => i[0], warning: (_m, _o, ...b) => b[0] });
     const c = client(NEW_TOOLS, rollbackAnswers(order, applied, many));
     await flows.goBackToVersion(ctx(c, order, 'main', { root }));
     assert.match(calls.infos.at(-1)[0], /Up to 699 more files removed on Hiveku may still be in this folder/);
@@ -531,7 +509,7 @@ describe('D4: going back to a version', () => {
   test('no answer from the apply (client timeout): asked again; noop means it landed, so the folder catches up', async () => {
     const order = [];
     let asked = 0;
-    answers({ pick: (i) => i[0], warning: (_m, _o, ...b) => b[1] });
+    answers({ pick: (i) => i[0], warning: (_m, _o, ...b) => b[0] });
     const c = client(NEW_TOOLS, rollbackAnswers(order, new Error('MCP request timed out after 135s (tools/call)'), () => {
       asked++;
       return asked === 1 ? dry : { data: { ...dry.data, head_commit_id: 'v9', noop: true } };
@@ -552,7 +530,7 @@ describe('D4: going back to a version', () => {
       pick: (i) => i[0],
       warning: (msg, _o, ...b) => {
         warnings.push(msg);
-        return b.includes('Finish going back') ? 'Finish going back' : b[1];
+        return b.includes('Finish going back') ? 'Finish going back' : b[0];
       },
     });
     let applies = 0;
@@ -581,7 +559,7 @@ describe('D4: going back to a version', () => {
   test('rollback_incomplete, not finished: the folder is refreshed and told not to push the newer files back', async () => {
     const order = [];
     let asked = 0;
-    answers({ pick: (i) => i[0], warning: (_m, _o, ...b) => (b.includes('Finish going back') ? undefined : b[1]) });
+    answers({ pick: (i) => i[0], warning: (_m, _o, ...b) => (b.includes('Finish going back') ? undefined : b[0]) });
     const c = client(NEW_TOOLS, rollbackAnswers(order, refusal(409, { error: 'incomplete', code: 'rollback_incomplete', applied: [], failed: ['b'] }), () => {
       asked++;
       return asked === 1 ? dry : { data: { ...dry.data, head_commit_id: 'mid' } };
@@ -627,68 +605,6 @@ describe('D4: going back to a version', () => {
     assert.deepEqual(order, ['dry', 'apply', 'pull', 'refresh']);
     const apply = c.seen.find((s) => s.name === 'project_vcs_rollback' && s.args.dry_run === false);
     assert.deepEqual(apply.args, { project_id: 'p1', commit_id: 'b1', dry_run: false, branch: 'feat/x', expected_head_commit_id: 'bh' });
-  });
-});
-
-describe('D5: the deploy gate', () => {
-  const dirty = {
-    data: {
-      branch: 'main', uncommitted: true, latest_changes: { state: 'pending', summary: 'Edited the Home page', files: 1 },
-      changed_files: [{ path: 'src/app/about/page.tsx', status: 'modified' }],
-    },
-  };
-
-  test('changes not yet a version: "Save version & deploy" saves one (prefilled from what changed), then proceeds', async () => {
-    let offered;
-    answers({ warning: (_m, _o, ...b) => b[0], input: (opts) => { offered = opts; return opts.value; } });
-    const c = client(NEW_TOOLS, { project_vcs_status: dirty, project_vcs_commit: commitAnswer });
-    assert.equal(await flows.versionBeforeDeploy({ client: c, projectId: 'p1', tree: 'main', tier: 'production', log }), 'proceed');
-    assert.equal(offered.value, 'Edited the About page');
-    const status = c.seen.find((s) => s.name === 'project_vcs_status');
-    assert.equal(status.args.detail, 'files');
-    const commit = c.seen.find((s) => s.name === 'project_vcs_commit');
-    assert.deepEqual(commit.args, { project_id: 'p1', message: 'Edited the About page', files: [], deletedFiles: [], source: 'vscode' });
-    assert.deepEqual(calls.warnings[0].slice(2), ['Save version & deploy', 'Deploy anyway']);
-  });
-
-  test('"Deploy anyway" proceeds without a version; closing cancels the deploy', async () => {
-    answers({ warning: 'Deploy anyway' });
-    const c = client(NEW_TOOLS, { project_vcs_status: dirty });
-    assert.equal(await flows.versionBeforeDeploy({ client: c, projectId: 'p1', tree: 'main', tier: 'development', log }), 'proceed');
-    answers({ warning: undefined });
-    assert.equal(await flows.versionBeforeDeploy({ client: c, projectId: 'p1', tree: 'main', tier: 'development', log }), 'cancel');
-  });
-
-  test('a bound branch is checked, not Your site', async () => {
-    answers({ warning: 'Deploy anyway' });
-    const c = client(NEW_TOOLS, { project_vcs_status: { data: { branch: 'feat/x', uncommitted: false } } });
-    await flows.versionBeforeDeploy({ client: c, projectId: 'p1', tree: 'feat/x', tier: 'staging', log });
-    assert.equal(c.seen[0].args.branch, 'feat/x');
-    assert.equal(calls.warnings.length, 0, 'clean: no modal');
-  });
-
-  test('only the assistant notes changed: no modal, the deploy goes ahead', async () => {
-    const notes = { data: { branch: 'main', uncommitted: true, uncommitted_reason: 'changed', latest_changes: { state: 'pending', summary: "Updated the assistant's notes", files: 0 }, changed_files: [] } };
-    const c = client(NEW_TOOLS, { project_vcs_status: notes });
-    assert.equal(await flows.versionBeforeDeploy({ client: c, projectId: 'p1', tree: 'main', tier: 'production', log }), 'proceed');
-    assert.equal(calls.warnings.length, 0);
-  });
-
-  test('a head from before versions still asks (legacy_head reads as needing a version)', async () => {
-    answers({ warning: 'Deploy anyway' });
-    const legacy = { data: { branch: 'main', uncommitted: true, uncommitted_reason: 'legacy_head', latest_changes: { state: 'pending', summary: null, files: 0 } } };
-    const c = client(NEW_TOOLS, { project_vcs_status: legacy });
-    await flows.versionBeforeDeploy({ client: c, projectId: 'p1', tree: 'main', tier: 'production', log });
-    assert.equal(calls.warnings.length, 1);
-    assert.match(calls.warnings[0][1].detail, /^Production ships Your site \(main\)\./);
-  });
-
-  test('never blocks on its own failure, and an old server is not asked', async () => {
-    const broken = client(NEW_TOOLS, { project_vcs_status: new Error('timeout') });
-    assert.equal(await flows.versionBeforeDeploy({ client: broken, projectId: 'p1', tree: 'main', tier: 'production', log }), 'proceed');
-    const old = client(OLD_TOOLS, {});
-    assert.equal(await flows.versionBeforeDeploy({ client: old, projectId: 'p1', tree: 'main', tier: 'production', log }), 'proceed');
-    assert.equal(old.seen.length, 0);
   });
 });
 

@@ -18,6 +18,7 @@ import {
   isCdnServableAssetPath,
   readFileForCommit,
   readProjectLink,
+  safeProjectTarget,
   storedHashOf,
   treeFileHash,
   walkFiles,
@@ -110,7 +111,11 @@ export class HivekuScm implements vscode.Disposable {
     const watcher = vscode.workspace.createFileSystemWatcher(
       new vscode.RelativePattern(rootUri, '**/*'),
     );
-    const bump = (): void => {
+    const bump = (uri?: vscode.Uri): void => {
+      if (uri) {
+        const rel = path.relative(this.root, uri.fsPath).split(path.sep).join('/');
+        if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || isIgnoredPath(rel)) return;
+      }
       if (this.watchTimer) clearTimeout(this.watchTimer);
       this.watchTimer = setTimeout(() => {
         this.watchTimer = undefined;
@@ -410,16 +415,20 @@ export class HivekuScm implements vscode.Disposable {
     );
     if (ok !== 'Discard') return;
 
-    const abs = path.join(this.root, rel);
+    const abs = await safeProjectTarget(this.root, rel);
+    if (!abs) {
+      vscode.window.showWarningMessage(`Cannot discard unsafe or local-only path: ${rel}`);
+      return;
+    }
     if (kind === 'added') {
       await fs.rm(abs, { force: true });
     } else {
       const client = await this.clientFactory();
-      // The BRANCH's copy. Without the branch this restored main's version
-      // of the file onto a branch checkout: data loss dressed as a revert.
-      const content = await api.fileContent(client, this.link.project_id, rel, this.branch);
+      // The BRANCH's copy, preserving binary bytes when base64-encoded.
+      const raw = await api.fileGetRaw(client, this.link.project_id, rel, this.branch);
       await fs.mkdir(path.dirname(abs), { recursive: true });
-      await fs.writeFile(abs, content, 'utf8');
+      const buf = raw.encoding === 'base64' ? Buffer.from(raw.content, 'base64') : Buffer.from(raw.content, 'utf8');
+      await fs.writeFile(abs, buf);
     }
     await this.refresh();
     vscode.window.showInformationMessage(`Discarded local changes to ${rel}.`);
@@ -428,7 +437,8 @@ export class HivekuScm implements vscode.Disposable {
   /** Overwrite local files with given content (used to drop conflict markers in). */
   async writeFiles(files: Record<string, string>): Promise<void> {
     for (const [rel, content] of Object.entries(files)) {
-      const abs = path.join(this.root, rel);
+      const abs = await safeProjectTarget(this.root, rel);
+      if (!abs) continue;
       await fs.mkdir(path.dirname(abs), { recursive: true });
       await fs.writeFile(abs, content, 'utf8');
     }
@@ -873,8 +883,11 @@ export class HivekuScm implements vscode.Disposable {
       );
     }
 
-    if (this.branch === 'main') await this.captureBaseline().catch(() => undefined);
-    else if (failedPaths.length === 0) {
+    if (this.branch === 'main') {
+      if (failedPaths.length === 0 && cancelledTotal === 0) {
+        await this.captureBaseline().catch(() => undefined);
+      }
+    } else if (failedPaths.length === 0) {
       // A push that fully landed makes the local tree the branch's working
       // tree; record its fingerprint so the next guard is against THIS state.
       // A partial push keeps the old etag: the operator is told to re-run

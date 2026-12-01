@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0
+- **Focused solely on site-project code and Git-like Source Control.** Removed the Account Console, Agency Dashboard, Operate panels, Helpdesk, Tasks, Workflows, Brand Knowledge, Department Data downloads, local automations, database/media/preview panels, deploy commands, and all bundled Claude Code / Codex skills, slash commands, and workspace scaffolding (`.mcp.json`, `CLAUDE.md`, `AGENTS.md`, `.claude/`, `.codex/`).
+- **Shared `~/.hiveku/accounts/` folder layout.** Accounts and site projects are stored strictly under `~/.hiveku/accounts/<account>/sites/<site>/` (no root folder wizard or `~/Hiveku-Accounts` prompt). Existing account and site folders created by Hiveku Desktop are reused in place without modifying Desktop's `.hiveku/account.json` or overwriting uncommitted local work.
+- **Kept full Source Control and local `.env.local` sync.** Native Changes diff, discard, Save a Version, Push Local Changes (code + CDN assets), Pull Latest, Check for Remote Changes, branches (create, switch, compare with side-by-side diffs, merge, stash, delete, prune), native Pull Requests, project and per-file history/rollback, and Pull/Push `.env.local` for local site development.
+
 ## 0.91.106
 - **The visual editor's four reads no longer ask each time.** Claude Code in your project folders now runs site_editor_status, site_editor_mint_ids, site_editor_explain and site_editor_map_validate without a prompt. All four only read: whether a branch's editor index is ready, new element IDs for code your assistant is about to write, what one element is and why it cannot be edited, and whether the saved hiveku-editor map follows its rules. None of them saves your work or reserves anything, though asking whether an index is ready can start a fresh index of that branch when the last save is newer. Account folders you already have pick up the four on "Hiveku: Refresh Setup", or on their next download or pull.
 

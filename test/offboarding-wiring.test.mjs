@@ -9,21 +9,42 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SRC = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'extension.ts'), 'utf8');
+const BINDING_SRC = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'accountBinding.ts'), 'utf8');
 
-/** The body of a top-level function in extension.ts, up to the next top-level declaration. */
-function body(name) {
-  const start = SRC.search(new RegExp(`^(export )?(async )?function ${name}\\(`, 'm'));
+/** The body of a top-level function in `source`, up to the next top-level declaration. */
+function body(name, source = SRC) {
+  const start = source.search(new RegExp(`^(export )?(async )?function ${name}\\(`, 'm'));
   assert.ok(start >= 0, `${name} not found`);
-  const rest = SRC.slice(start + 1);
+  const rest = source.slice(start + 1);
   const end = rest.search(/^(export |async |function |const |let |\/\*\*|\/\/ ──)/m);
-  return SRC.slice(start, end < 0 ? undefined : start + 1 + end);
+  return source.slice(start, end < 0 ? undefined : start + 1 + end);
 }
 
-test('the extension makes account folders only through makeAccountFolder, which marks only a folder it made', () => {
-  assert.match(body('ensureAccountFolder'), /await makeAccountFolder\(dir, account\)/);
-  assert.match(body('reconcileAccountFolders'), /makeAccountFolder\(canonical, account\)/);
-  assert.doesNotMatch(SRC, /markFolderAsExtensions|folderIsNewOrEmpty/);
-  assert.doesNotMatch(body('ensureAccountFolder'), /fs\.mkdir\(dir/);
+test('the extension resolves account folders strictly under ~/.hiveku/accounts and marks only folders it made via makeAccountFolder', () => {
+  assert.match(body('accountsRoot'), /managedAccountsRoot\(os\.homedir\(\)\)/);
+  assert.match(body('ensureAccountFolder'), /await resolveAccountFolder\(accountsRoot\(\), account\)/);
+  assert.match(body('resolveAccountFolder', BINDING_SRC), /await makeAccountFolder\(candidate, account\)/);
+  assert.doesNotMatch(SRC, /markFolderAsExtensions|folderIsNewOrEmpty|rootFolder|Hiveku-Accounts/);
+  assert.doesNotMatch(body('ensureAccountFolder'), /fs\.mkdir/);
+});
+
+test('the extension never writes AI/MCP scaffolding files into site or account folders', () => {
+  for (const forbidden of [/writeProjectScaffold/, /writeScaffold/, /\.mcp\.json/, /CLAUDE\.md/, /AGENTS\.md/, /settings\.local\.json/]) {
+    assert.doesNotMatch(SRC, forbidden, `unexpected scaffold reference: ${forbidden}`);
+  }
+});
+
+test('hiveku.baseUrl and hiveku.appUrl are machine-scoped in package.json (C1) and context-only commands stay hidden in commandPalette (M2)', () => {
+  const pkg = JSON.parse(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'));
+  const props = pkg.contributes.configuration.properties;
+  assert.equal(props['hiveku.baseUrl']?.scope, 'machine');
+  assert.equal(props['hiveku.appUrl']?.scope, 'machine');
+  const hidden = new Map((pkg.contributes.menus.commandPalette ?? []).map((e) => [e.command, e.when]));
+  for (const cmd of ['hiveku.cloneProjectItem', 'hiveku.openProjectItem', 'hiveku.discardFile', 'hiveku.openFileVersionDiff', 'hiveku.restoreFileVersion']) {
+    assert.equal(hidden.get(cmd), 'false', `${cmd} must be hidden from commandPalette`);
+  }
+  // signOut verifies removability via offboarding.checkRemovable before deleting any local folder (H3).
+  assert.match(body('signOut'), /await checkRemovable\(existingFolder, removableCtx\)/);
 });
 
 test("the store's refusals go to the watcher, and the watcher asks the website at the machine-scoped app address", () => {

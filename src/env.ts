@@ -167,14 +167,23 @@ async function ensureGitignored(root: string): Promise<void> {
   const gi = path.join(root, '.gitignore');
   let text = '';
   try {
+    const st = await fs.lstat(gi);
+    if (st.isSymbolicLink() || !st.isFile()) return;
     text = await fs.readFile(gi, 'utf8');
-  } catch {
-    /* no .gitignore yet */
+  } catch (err) {
+    if ((err as { code?: string })?.code !== 'ENOENT') return;
   }
   // Already covered by `.env.local`, `.env*`, or a bare `.env` rule.
   if (/^\s*\.env(\.local|\*)?\s*$/m.test(text)) return;
   const prefix = text && !text.endsWith('\n') ? '\n' : '';
-  await fs.writeFile(gi, `${text}${prefix}.env.local\n`, 'utf8');
+  const tmp = path.join(root, `.gitignore.${randomUUID()}.tmp`);
+  await fs.writeFile(tmp, `${text}${prefix}.env.local\n`, 'utf8');
+  try {
+    await fs.rename(tmp, gi);
+  } catch (err) {
+    await fs.unlink(tmp).catch(() => undefined);
+    throw err;
+  }
 }
 
 /** A refusal in one sentence. */
@@ -279,7 +288,7 @@ export async function pullEnv(scm: HivekuScm, clientFor: ClientFor): Promise<voi
   const okGo = await vscode.window.showWarningMessage(
     `Write ${written.length} development value(s) to ${ENV_FILE}? Keys: ${preview}
 
-The file is gitignored + never pushed to Hiveku, and Claude Code is denied from reading .env files — but the values WILL be on this disk.${
+The file is gitignored and never pushed to Hiveku, but the values will be stored on this disk.${
       notes.length > 0
         ? `
 

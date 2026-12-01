@@ -145,6 +145,7 @@ export class AccountStore {
       accountId;
 
     await this.ctx.secrets.store(secretKey(accountId), key);
+    this.invalidateClients(accountId);
     const records = this.list().filter((r) => r.accountId !== accountId);
     records.push({ accountId, label: String(name) });
     await this.setIndex(records);
