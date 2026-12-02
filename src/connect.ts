@@ -15,6 +15,21 @@ interface ExchangeResponse {
   connected_as?: string;
 }
 
+export function editorDisplayName(uriScheme?: string): string {
+  switch ((uriScheme ?? '').trim().toLowerCase()) {
+    case 'cursor':
+      return 'Cursor';
+    case 'windsurf':
+      return 'Windsurf';
+    case 'vscodium':
+      return 'VSCodium';
+    case 'vscode-insiders':
+      return 'VS Code Insiders';
+    default:
+      return 'VS Code';
+  }
+}
+
 export class ConnectFlow {
   private static readonly STATE_KEY = 'hiveku.connect.pendingState';
   private static readonly STATE_TTL_MS = 15 * 60 * 1000;
@@ -51,8 +66,9 @@ export class ConnectFlow {
       `?state=${encodeURIComponent(state)}&redirect=${encodeURIComponent(redirect)}` +
       (ids.length ? `&connected=${encodeURIComponent(ids.join(','))}` : '');
     await vscode.env.openExternal(vscode.Uri.parse(url));
+    const editor = editorDisplayName(vscode.env.uriScheme);
     vscode.window.showInformationMessage(
-      'Continue in your browser to choose your Hiveku accounts, then return to VS Code.',
+      `Continue in your browser to choose your Hiveku accounts, then return to ${editor}.`,
     );
   }
 

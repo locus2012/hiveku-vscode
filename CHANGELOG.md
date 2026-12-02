@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.1.1
+- **Cursor & Open VSX support.** Added `publish:openvsx` / `publish:all` scripts (`scripts/publish-all.mjs`) to package and publish the same `.vsix` to both Microsoft VS Code Marketplace and Open VSX (Cursor, Windsurf, VSCodium), plus dynamic editor naming (`Cursor`, `Windsurf`, `VSCodium`, `VS Code Insiders`, `VS Code`) in the browser connect notice.
+
 ## 1.1.0
 - **Native GitHub-like Git UX inside VS Code.**
   - **Inline editor gutter diffs (`quickDiffProvider`):** live green/blue/red editor margin indicators, click-to-peek inline diff, and inline revert hunk on every project file, updating live across branch switches, commits, pushes, and pulls without reopening tabs.
