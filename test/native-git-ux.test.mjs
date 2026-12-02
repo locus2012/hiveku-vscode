@@ -758,4 +758,39 @@ describe('package.json manifest & menu consistency', () => {
     assert.deepEqual(matchCommands('hiveku.history', 'hivekuVersionCurrent'), []);
     assert.deepEqual(matchCommands('hiveku.history', 'hivekuVersionUnrestorable'), []);
   });
+
+  it('editorDisplayName resolves Cursor, Windsurf, VSCodium, VS Code Insiders, and defaults to VS Code', async () => {
+    const { editorDisplayName } = await import(new URL('../out/connect.js', import.meta.url));
+    assert.equal(editorDisplayName('cursor'), 'Cursor');
+    assert.equal(editorDisplayName('CURSOR'), 'Cursor');
+    assert.equal(editorDisplayName('windsurf'), 'Windsurf');
+    assert.equal(editorDisplayName('vscodium'), 'VSCodium');
+    assert.equal(editorDisplayName('vscode-insiders'), 'VS Code Insiders');
+    assert.equal(editorDisplayName('vscode'), 'VS Code');
+    assert.equal(editorDisplayName(''), 'VS Code');
+    assert.equal(editorDisplayName(undefined), 'VS Code');
+  });
+
+  it('scripts/publish-all.mjs rejects unknown/duplicate flags and whitespace-only OVSX_PAT before running', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const script = new URL('../scripts/publish-all.mjs', import.meta.url).pathname;
+
+    const badTypo = spawnSync(process.execPath, [script, '--dryrun'], { encoding: 'utf8' });
+    assert.equal(badTypo.status, 2);
+    assert.match(badTypo.stderr, /Unknown argument: --dryrun/);
+
+    const badSpace = spawnSync(process.execPath, [script, '--target', 'vscode'], { encoding: 'utf8' });
+    assert.equal(badSpace.status, 2);
+
+    const dupTarget = spawnSync(process.execPath, [script, '--target=vscode', '--target=openvsx'], { encoding: 'utf8' });
+    assert.equal(dupTarget.status, 2);
+    assert.match(dupTarget.stderr, /Duplicate --target/);
+
+    const blankPat = spawnSync(process.execPath, [script, '--target=openvsx'], {
+      encoding: 'utf8',
+      env: { ...process.env, OVSX_PAT: '   ' },
+    });
+    assert.equal(blankPat.status, 1);
+    assert.match(blankPat.stderr, /OVSX_PAT is not set/);
+  });
 });

@@ -1,8 +1,13 @@
-# Hiveku for VS Code
+# Hiveku for VS Code & Cursor
 
-Native Source Control for coding Hiveku site projects in VS Code.
+Native Source Control for coding Hiveku site projects in VS Code, Cursor, Windsurf, and VSCodium.
 
-Connect your Hiveku accounts, open or download site projects under `~/.hiveku/accounts/`, and manage versions, branches, pull requests, and `.env.local` directly from VS Code.
+Connect your Hiveku accounts, open or download site projects under `~/.hiveku/accounts/`, and manage versions, branches, pull requests, and `.env.local` directly from your editor.
+
+## Install
+
+- **VS Code (Visual Studio Marketplace):** `code --install-extension hiveku.hiveku-vscode`
+- **Cursor / Windsurf / VSCodium (Open VSX):** `cursor --install-extension hiveku.hiveku-vscode`
 
 ## What this extension does
 

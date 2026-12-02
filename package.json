@@ -1,8 +1,8 @@
 {
   "name": "hiveku-vscode",
   "displayName": "Hiveku",
-  "description": "Native Source Control for Hiveku site projects: inline diffs, file status badges, branches, pull requests, history, rollback, and .env.local sync under ~/.hiveku/accounts.",
-  "version": "1.1.0",
+  "description": "Native Source Control for Hiveku site projects in VS Code and Cursor: inline diffs, file status badges, branches, pull requests, history, rollback, and .env.local sync under ~/.hiveku/accounts.",
+  "version": "1.1.1",
   "publisher": "hiveku",
   "license": "MIT",
   "icon": "icon.png",
@@ -27,7 +27,11 @@
     "version control",
     "git",
     "branches",
-    "pull requests"
+    "pull requests",
+    "cursor",
+    "windsurf",
+    "vscodium",
+    "open-vsx"
   ],
   "main": "./out/extension.js",
   "activationEvents": [
@@ -698,7 +702,10 @@
     "watch": "tsc -watch -p ./",
     "check:vcs-helpers": "node --import ./scripts/register-ts.mjs scripts/check-vcs-helpers.mjs",
     "vscode:prepublish": "npm run compile && npm run check:vcs-helpers",
-    "test": "npm run compile && npm run check:vcs-helpers && node --test \"test/*.test.mjs\""
+    "test": "npm run compile && npm run check:vcs-helpers && node --test \"test/*.test.mjs\"",
+    "publish:vscode": "node scripts/publish-all.mjs --target=vscode",
+    "publish:openvsx": "node scripts/publish-all.mjs --target=openvsx",
+    "publish:all": "node scripts/publish-all.mjs --target=all"
   },
   "dependencies": {
     "tar": "^7.5.24"
