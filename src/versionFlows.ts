@@ -22,7 +22,7 @@ import * as vscode from 'vscode';
 import * as api from './hivekuApi';
 import type { HivekuMcpClient } from './mcpClient';
 import { versionNameProblem, type ChangeLists } from './versionName';
-import { isIgnoredPath } from './workspace';
+import { isIgnoredPath, readLeftOut } from './workspace';
 import {
   branchBarState,
   branchLabel,
@@ -238,7 +238,8 @@ export type GoBackOutcome = 'applied' | 'cancelled' | 'noop' | 'refused' | 'inco
  * Local paths to remove after going back on Your site: the dry run's
  * `removed` entries, never a path outside the folder and never the local-only
  * files (.hiveku/, .claude/, .mcp.json, .env*, build output: IGNORE_DIRS at
- * any depth), which a snapshot never carries anyway.
+ * any depth) or Hiveku's own files (soul.md, data/marketing/...), which a
+ * snapshot never carries anyway.
  */
 export function removedPathsToDelete(dry: Pick<RollbackDryRun, 'changes'> | undefined): string[] {
   const out: string[] = [];
@@ -254,12 +255,21 @@ export function removedPathsToDelete(dry: Pick<RollbackDryRun, 'changes'> | unde
   return out;
 }
 
-/** Move `paths` (relative to `root`) to the OS trash; a file that is not there is skipped. */
+/**
+ * Move `paths` (relative to `root`) to the OS trash; a file that is not there
+ * is skipped, and so is a file Hiveku left out of a save (readLeftOut): this
+ * folder keeps those.
+ */
 async function trashLocalFiles(root: string, paths: string[], log: Log): Promise<{ trashed: number; kept: string[] }> {
   const base = path.resolve(root);
   let trashed = 0;
   const kept: string[] = [];
+  const leftOut = await readLeftOut(root);
   for (const rel of new Set(paths)) {
+    if (leftOut.has(rel)) {
+      log.appendLine(`[rollback] kept ${rel}: Hiveku left it out as its own file, so it stays in this folder`);
+      continue;
+    }
     const abs = path.resolve(base, rel);
     if (!abs.startsWith(base + path.sep)) continue;
     let st;

@@ -34,11 +34,13 @@ const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 /**
  * Download and extract a snapshot tarball into `destRoot`.
  * Returns the set of normalized project-relative file paths extracted from the archive.
+ * Never writes an ignored/local-only path (Hiveku's own files among them), nor
+ * one in `opts.keep` (the folder's files Hiveku left out of a save).
  */
 export async function downloadAndExtract(
   downloadUrl: string,
   destRoot: string,
-  opts: { timeoutMs?: number } = {},
+  opts: { timeoutMs?: number; keep?: ReadonlySet<string> } = {},
 ): Promise<Set<string>> {
   const parentDir = path.dirname(path.resolve(destRoot));
   await assertNotSymlinkIfPresent(parentDir);
@@ -132,7 +134,7 @@ export async function downloadAndExtract(
           if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) return false;
           const clean = normalized.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
           if (!clean || clean.split('/').some((seg) => seg === '..')) return false;
-          if (isIgnoredPath(clean)) return false;
+          if (isIgnoredPath(clean) || opts.keep?.has(clean)) return false;
           if (kind === 'File' || kind === 'OldFile' || kind === 'ContiguousFile') {
             extracted.add(clean);
           }

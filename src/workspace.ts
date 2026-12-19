@@ -7,6 +7,7 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { isServerManagedFile } from './serverManaged';
 
 export const PROJECT_FILE = path.join('.hiveku', 'project.json');
 const MAX_LINK_BYTES = 256 * 1024;
@@ -88,11 +89,15 @@ export function sha256(buf: Buffer | string): string {
 
 /**
  * True for a project path walkFiles never sees: a skipped segment anywhere in
- * the path (case-insensitive), a secret `.env*` file anywhere, or a Desktop /
- * Gemini computer-local root file (`AGENTS.md`, `skills/system/run-workflow/SKILL.md`).
- * A remote file matching this is never sent as a deletion.
+ * the path (case-insensitive), a secret `.env*` file anywhere, a Desktop /
+ * Gemini computer-local root file (`AGENTS.md`, `skills/system/run-workflow/SKILL.md`),
+ * or one of Hiveku's own files (serverManaged.ts: the builder's list and
+ * spelling rule, case kept as sent). A remote file matching this is never sent
+ * as a deletion, and no download writes over or deletes a local one.
  */
 export function isIgnoredPath(rel: string): boolean {
+  // VE-A46: Hiveku never keeps its own files as a site's code, so this folder keeps them for itself.
+  if (isServerManagedFile(rel)) return true;
   const clean = rel.replace(/\\/g, '/').replace(/^\/+/, '');
   if (!clean) return false;
   const segments = clean.split('/').filter(Boolean);
@@ -105,19 +110,88 @@ export function isIgnoredPath(rel: string): boolean {
   return false;
 }
 
+// ── Files Hiveku left out of a save as its own ────────────────────────────────
+//
+// A save on a branch leaves Hiveku's own files out (VE-X28): the answer names
+// each in `left_out` with reason `server_managed`, and Hiveku keeps no copy.
+// serverManaged.ts already keeps the builder's list out of every push; a path
+// the builder leaves out that this copy of the list does not name yet (a list
+// that grew before this extension was updated) is remembered here, per folder,
+// and kept like a listed one from then on: never sent, never listed as a
+// change, never deleted or replaced by Pull, Switch, Revert or Go back.
+const LEFT_OUT_FILE = path.join('.hiveku', 'left-out.json');
+const MAX_LEFT_OUT_BYTES = 1024 * 1024;
+const MAX_LEFT_OUT_PATHS = 10_000;
+
+/** The paths a save answered Hiveku left out as its own, for this folder. Empty when none or unreadable. */
+export async function readLeftOut(root: string): Promise<Set<string>> {
+  try {
+    const dirStat = await fs.lstat(path.join(root, '.hiveku'));
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return new Set();
+    const file = path.join(root, LEFT_OUT_FILE);
+    const st = await fs.lstat(file);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_LEFT_OUT_BYTES) return new Set();
+    const raw = JSON.parse(await fs.readFile(file, 'utf8')) as { paths?: unknown };
+    if (!Array.isArray(raw.paths)) return new Set();
+    return new Set(raw.paths.filter((p): p is string => typeof p === 'string' && p.length > 0));
+  } catch {
+    return new Set();
+  }
+}
+
+/** Add `paths` to the folder's left-out record (atomic write, never through a symlink). */
+export async function rememberLeftOut(root: string, paths: readonly string[]): Promise<void> {
+  const known = await readLeftOut(root);
+  const fresh = paths.filter((p) => typeof p === 'string' && p.length > 0 && !known.has(p));
+  if (fresh.length === 0) return;
+  const all = [...known, ...fresh].slice(-MAX_LEFT_OUT_PATHS);
+  const dir = path.join(root, '.hiveku');
+  await fs.mkdir(dir, { recursive: true });
+  const dirStat = await fs.lstat(dir);
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return;
+  const target = path.join(root, LEFT_OUT_FILE);
+  try {
+    const existing = await fs.lstat(target);
+    if (existing.isSymbolicLink() || !existing.isFile()) return;
+  } catch (err) {
+    if ((err as { code?: string })?.code !== 'ENOENT') throw err;
+  }
+  const body = {
+    about:
+      'Files Hiveku left out of a save as its own (server_managed). This folder keeps them: ' +
+      'the extension never pushes them, and Pull, Switch, Revert and Go back never delete or replace them.',
+    paths: all,
+  };
+  const tmp = `${target}.${crypto.randomUUID()}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(body, null, 2), 'utf8');
+  try {
+    await fs.rename(tmp, target);
+  } catch (err) {
+    await fs.unlink(tmp).catch(() => undefined);
+    throw err;
+  }
+}
+
+/** A path this folder keeps for itself: never synced either way (isIgnoredPath), or one Hiveku left out of a save. */
+export function isKeptPath(rel: string, leftOut: ReadonlySet<string>): boolean {
+  return isIgnoredPath(rel) || leftOut.has(rel);
+}
+
 /**
  * Resolve `rel` strictly inside `root`, refusing traversal, absolute paths,
- * NUL/backslashes, ignored/local-only paths, and existing symlinks along the
- * path. Returns the absolute path or `null` when unsafe.
+ * NUL/backslashes, ignored/local-only paths (Hiveku's own files among them),
+ * paths Hiveku left out of a save (`leftOut`, read from the folder when not
+ * given), and existing symlinks along the path. Returns the absolute path or
+ * `null` when unsafe.
  */
-export async function safeProjectTarget(root: string, rel: string): Promise<string | null> {
+export async function safeProjectTarget(root: string, rel: string, leftOut?: ReadonlySet<string>): Promise<string | null> {
   if (typeof rel !== 'string' || !rel || rel.includes('\0') || rel.includes('\\') || path.isAbsolute(rel)) {
     return null;
   }
   const clean = rel.replace(/^\/+/, '');
   const segments = clean.split('/');
   if (segments.length === 0 || segments.some((s) => !s || s === '.' || s === '..')) return null;
-  if (isIgnoredPath(clean)) return null;
+  if (isKeptPath(clean, leftOut ?? (await readLeftOut(root)))) return null;
 
   const base = path.resolve(root);
   const abs = path.resolve(base, clean);
@@ -137,9 +211,15 @@ export async function safeProjectTarget(root: string, rel: string): Promise<stri
   return abs;
 }
 
-/** Recursively list project-relative POSIX paths under `root`, skipping ignored/local-only files. */
+/**
+ * Recursively list project-relative POSIX paths under `root`, skipping
+ * ignored/local-only files, Hiveku's own files, and files Hiveku left out of
+ * a save (readLeftOut): the change set, every push and version, and the
+ * deletions a re-download makes all start from this list.
+ */
 export async function walkFiles(root: string): Promise<string[]> {
   const out: string[] = [];
+  const leftOut = await readLeftOut(root);
   async function recurse(dir: string): Promise<void> {
     let entries: import('fs').Dirent[];
     try {
@@ -152,7 +232,7 @@ export async function walkFiles(root: string): Promise<string[]> {
       if (isIgnoredSegment(entry.name)) continue;
       const full = path.join(dir, entry.name);
       const rel = path.relative(root, full).split(path.sep).join('/');
-      if (isIgnoredPath(rel)) continue;
+      if (isKeptPath(rel, leftOut)) continue;
       if (entry.isDirectory()) {
         await recurse(full);
       } else if (entry.isFile()) {
@@ -239,15 +319,19 @@ export function isSnapshotAssetPath(filePath: string): boolean {
 /**
  * Make the working tree match a branch tree: write every safe tree file and
  * delete tracked local files not in the tree. Never writes outside `root`,
- * never follows symlinks, and never touches ignored/local-only files.
+ * never follows symlinks, and never touches ignored/local-only files, nor
+ * Hiveku's own files or ones it left out of a save: a tree that holds an old
+ * copy of one does not replace this folder's, and a tree without one does not
+ * delete it.
  */
 export async function materializeTree(
   root: string,
   files: Array<{ path: string; content: string; encoding: 'utf-8' | 'base64' }>,
 ): Promise<void> {
   const want = new Set<string>();
+  const leftOut = await readLeftOut(root);
   for (const f of files) {
-    const abs = await safeProjectTarget(root, f.path);
+    const abs = await safeProjectTarget(root, f.path, leftOut);
     if (!abs) continue;
     const clean = f.path.replace(/^\/+/, '');
     want.add(clean);

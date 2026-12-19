@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.2
+- **No more false "changed on Hiveku" warning after a push.** When Hiveku left one of its own files out of a push to a branch, the push was reported as incomplete, its files were listed as failed, and every later Push or Save a version said the branch had changed on Hiveku since you last pulled it, offering Pull. A file Hiveku leaves out as its own now counts as done: nothing is listed as failed, the branch's state is recorded, and the warning only appears when someone else really saved on the branch.
+- **Hiveku's own files stay as they are in your folder.** Hiveku writes a few files for its AI itself (soul.md, connected_tools.md, the files under data/marketing/, and its .claude settings, commands, skills and rules) and never keeps them as your site's code. The extension no longer pushes them, saves them in a version, or sends their deletion, and they no longer show in Changes. Pull, Switch branch, Revert and Go back never delete them, move them to the trash or replace them with an older copy. A file Hiveku leaves out of a save as its own is kept the same way from then on. Files with the same name in another folder or another case, such as src/soul.md or SOUL.md, are your site's files and sync as before.
+
 ## 1.1.1
 - **Cursor & Open VSX support.** Added `publish:openvsx` / `publish:all` scripts (`scripts/publish-all.mjs`) to package and publish the same `.vsix` to both Microsoft VS Code Marketplace and Open VSX (Cursor, Windsurf, VSCodium), plus dynamic editor naming (`Cursor`, `Windsurf`, `VSCodium`, `VS Code Insiders`, `VS Code`) in the browser connect notice.
 
