@@ -18,7 +18,7 @@ import {
   readBaseManifest,
   isCdnServableAssetPath,
   isIgnoredPath,
-  isKeptPath,
+  isKeptHere,
   isSnapshotAssetPath,
   readFileForCommit,
   readLeftOut,
@@ -303,11 +303,12 @@ export class HivekuScm implements vscode.Disposable {
       for (const p of treeMap.keys()) if (!localMap.has(p)) deleted.push(p);
     }
     // A path the local walk never sees (IGNORE_DIRS, Hiveku's own files, files Hiveku left out of a
-    // save) is missing here, not deleted: never list it as a deletion, or saving a version would
-    // delete it from Hiveku.
-    const leftOut = await readLeftOut(this.root);
+    // save, and on a Mac or Windows a name that differs from one of those only in letter case) is
+    // missing here, not deleted: never list it as a deletion, or saving a version would delete it
+    // from Hiveku.
+    const leftOut = await readLeftOut(this.root, branch);
     if (stale()) return;
-    deleted = deleted.filter((p) => !isKeptPath(p, leftOut));
+    deleted = deleted.filter((p) => !isKeptHere(this.root, p, leftOut));
 
     const prevAdded = new Set<string>();
     for (const [p, k] of this.statuses) if (k === 'added') prevAdded.add(p);
@@ -374,11 +375,17 @@ export class HivekuScm implements vscode.Disposable {
     const client = await this.clientFactory();
     // Diff baseline (sent as "local") against current Hiveku → what remote changed since pull.
     const remote = await api.filesStatus(client, this.link.project_id, baseline);
-    const remoteChanged = new Set<string>([
-      ...remote.changed.map((f) => f.path),
-      ...remote.only_remote.map((f) => f.path), // added on Hiveku
-      ...remote.only_local.map((f) => f.path), // deleted on Hiveku
-    ]);
+    // Never a file this folder keeps (Hiveku's own files, files it left out of a save, and on a Mac
+    // or Windows a name that differs from one of those only in letter case): no Pull brings one
+    // in, so it would say "moved ahead" on every Push and Save a version.
+    const leftOut = await readLeftOut(this.root, this.branch);
+    const remoteChanged = new Set<string>(
+      [
+        ...remote.changed.map((f) => f.path),
+        ...remote.only_remote.map((f) => f.path), // added on Hiveku
+        ...remote.only_local.map((f) => f.path), // deleted on Hiveku
+      ].filter((p) => !isKeptHere(this.root, p, leftOut)),
+    );
 
     // Local working tree vs baseline → what you changed since pull.
     const baseMap = new Map(baseline.map((e) => [e.path, e.sha256]));
@@ -496,7 +503,10 @@ export class HivekuScm implements vscode.Disposable {
     const tree = await checkoutTree(client, this.link.project_id, branchName, {
       onNote: (note) => this.log.appendLine(`[switch] ${note}`),
     });
-    await materializeTree(this.root, tree.files);
+    // Files Hiveku left out of a save on the branch being left or the one being entered: this
+    // folder holds the only copy, so the switch neither deletes nor replaces one.
+    const keep = new Set([...(await readLeftOut(this.root, this.branch)), ...(await readLeftOut(this.root, branchName))]);
+    this.logCaseTwins('switch', await materializeTree(this.root, tree.files, { keep }));
     this.link = {
       ...this.link,
       branch: branchName,
@@ -525,7 +535,9 @@ export class HivekuScm implements vscode.Disposable {
    *   then local files the snapshot lacks are moved to the trash (never asset
    *   files when the snapshot left assets out).
    * Hiveku's own files and files it left out of a save are never written,
-   * deleted or trashed (workspace.ts isKeptPath): they stay as they are.
+   * deleted or trashed (workspace.ts isKeptPath), nor is a path that differs
+   * from one only in letter case on a Mac or Windows (keptPathOnDisk): they
+   * stay as they are.
    * The caller writes the link (this.link) and, on Your site, the baseline.
    */
   async pullFiles(client: HivekuMcpClient): Promise<void> {
@@ -533,7 +545,7 @@ export class HivekuScm implements vscode.Disposable {
       const treeData = await checkoutTree(client, this.link.project_id, this.branch, {
         onNote: (note) => this.log.appendLine(`[pull] ${note}`),
       });
-      await materializeTree(this.root, treeData.files);
+      this.logCaseTwins('pull', await materializeTree(this.root, treeData.files));
       this.link = { ...this.link, last_pull_at: new Date().toISOString(), last_tree_etag: treeData.working_tree_etag ?? null };
       if (!treeData.working_tree_etag) await this.recordBranchEtag();
       this.log.appendLine(`[pull] ${this.branch}: ${treeData.files.length} file(s) from the branch working tree`);
@@ -543,8 +555,11 @@ export class HivekuScm implements vscode.Disposable {
       .getConfiguration('hiveku')
       .get<boolean>('includeAssetsOnDownload', true);
     const snap = await api.snapshotUrl(client, this.link.project_id, includeAssets, undefined, { fresh: true });
-    const leftOut = await readLeftOut(this.root);
-    const extracted = await downloadAndExtract(snap.download_url, this.root, { keep: leftOut });
+    const leftOut = await readLeftOut(this.root, this.branch);
+    const extracted = await downloadAndExtract(snap.download_url, this.root, {
+      keep: leftOut,
+      onKeptCaseTwin: (rel, keptOnDisk) => this.logCaseTwins('pull', [{ path: rel, keptOnDisk }]),
+    });
     // Trash locally tracked files that were deleted remotely on main so they
     // aren't resurrected on the next push/commit (never touching ignored/local-only
     // files, Hiveku's own files, symlinks, or asset extensions omitted by the server
@@ -565,6 +580,15 @@ export class HivekuScm implements vscode.Disposable {
       }
     }
     this.link = { ...this.link, last_pull_at: new Date().toISOString() };
+  }
+
+  /** One output line per path a download left unwritten because this computer's folders ignore letter case. */
+  private logCaseTwins(step: string, twins: ReadonlyArray<{ path: string; keptOnDisk: string }>): void {
+    for (const t of twins) {
+      this.log.appendLine(
+        `[${step}] left ${t.path} out: this computer would store it as ${t.keptOnDisk}, which this folder keeps. Neither is changed.`,
+      );
+    }
   }
 
   private resourceState(rel: string, kind: ChangeKind): vscode.SourceControlResourceState {
@@ -755,7 +779,7 @@ export class HivekuScm implements vscode.Disposable {
     const keptByHiveku = api.serverManagedSkipped(commit).filter((p) => sentPaths.has(p));
     if (keptByHiveku.length > 0) {
       this.log.appendLine(`[commit] Hiveku left out ${keptByHiveku.length} of its own file(s), kept in this folder only: ${keptByHiveku.join(', ')}`);
-      await rememberLeftOut(this.root, keptByHiveku).catch((e) =>
+      await rememberLeftOut(this.root, this.branch, keptByHiveku).catch((e) =>
         this.log.appendLine(`[commit] could not record the files Hiveku left out: ${(e as Error).message}`),
       );
     }
@@ -873,10 +897,10 @@ export class HivekuScm implements vscode.Disposable {
     // walk and would be classified as a deletion. Never delete those — the
     // local copy simply cannot see them. The same for Hiveku's own files and
     // files it left out of a save (an old branch can still hold a soul.md).
-    const leftOut = await readLeftOut(this.root);
+    const leftOut = await readLeftOut(this.root, this.branch);
     const allMissing = [...treeMap.keys()].filter((p) => !localSet.has(p));
-    const shielded = allMissing.filter((p) => isKeptPath(p, leftOut));
-    let toDelete = allMissing.filter((p) => !isKeptPath(p, leftOut));
+    const shielded = allMissing.filter((p) => isKeptHere(this.root, p, leftOut));
+    let toDelete = allMissing.filter((p) => !isKeptHere(this.root, p, leftOut));
     if (shielded.length > 0) {
       this.log.appendLine(
         `[push] not deleting ${shielded.length} remote path(s) this folder never syncs (ignored, or Hiveku's own files): ${shielded.slice(0, 5).join(', ')}${shielded.length > 5 ? '…' : ''}`,
@@ -1135,7 +1159,7 @@ export class HivekuScm implements vscode.Disposable {
     // Hiveku's own files it left out stay in this folder only, and from now on are kept like the
     // listed ones (never sent, never a change, never deleted or replaced by a download).
     if (keptByHiveku.size > 0) {
-      await rememberLeftOut(this.root, [...keptByHiveku]).catch((e) =>
+      await rememberLeftOut(this.root, this.branch, [...keptByHiveku]).catch((e) =>
         this.log.appendLine(`[push] could not record the files Hiveku left out: ${(e as Error).message}`),
       );
     }

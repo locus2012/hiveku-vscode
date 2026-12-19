@@ -12,7 +12,7 @@ import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import * as tar from 'tar';
 import { edgeRefusalMessage, hivekuUserAgent } from './hivekuUserAgent';
-import { isIgnoredPath } from './workspace';
+import { isIgnoredPath, keptPathOnDisk } from './workspace';
 
 async function assertNotSymlinkIfPresent(target: string): Promise<void> {
   try {
@@ -30,17 +30,24 @@ async function assertNotSymlinkIfPresent(target: string): Promise<void> {
 }
 
 const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
+const NOTHING_KEPT: ReadonlySet<string> = new Set();
 
 /**
  * Download and extract a snapshot tarball into `destRoot`.
  * Returns the set of normalized project-relative file paths extracted from the archive.
- * Never writes an ignored/local-only path (Hiveku's own files among them), nor
- * one in `opts.keep` (the folder's files Hiveku left out of a save).
+ * Never writes an ignored/local-only path (Hiveku's own files among them), one
+ * in `opts.keep` (the folder's files Hiveku left out of a save), nor one the
+ * disk would store under either (letter case on a Mac or Windows,
+ * keptPathOnDisk): that one is reported once to `opts.onKeptCaseTwin`.
  */
 export async function downloadAndExtract(
   downloadUrl: string,
   destRoot: string,
-  opts: { timeoutMs?: number; keep?: ReadonlySet<string> } = {},
+  opts: {
+    timeoutMs?: number;
+    keep?: ReadonlySet<string>;
+    onKeptCaseTwin?: (rel: string, keptOnDisk: string) => void;
+  } = {},
 ): Promise<Set<string>> {
   const parentDir = path.dirname(path.resolve(destRoot));
   await assertNotSymlinkIfPresent(parentDir);
@@ -135,6 +142,11 @@ export async function downloadAndExtract(
           const clean = normalized.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
           if (!clean || clean.split('/').some((seg) => seg === '..')) return false;
           if (isIgnoredPath(clean) || opts.keep?.has(clean)) return false;
+          const keptOnDisk = keptPathOnDisk(destRoot, clean, opts.keep ?? NOTHING_KEPT);
+          if (keptOnDisk) {
+            opts.onKeptCaseTwin?.(clean, keptOnDisk);
+            return false;
+          }
           if (kind === 'File' || kind === 'OldFile' || kind === 'ContiguousFile') {
             extracted.add(clean);
           }

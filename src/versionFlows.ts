@@ -22,7 +22,7 @@ import * as vscode from 'vscode';
 import * as api from './hivekuApi';
 import type { HivekuMcpClient } from './mcpClient';
 import { versionNameProblem, type ChangeLists } from './versionName';
-import { isIgnoredPath, readLeftOut } from './workspace';
+import { isIgnoredPath, keptPathOnDisk, readLeftOut } from './workspace';
 import {
   branchBarState,
   branchLabel,
@@ -258,7 +258,9 @@ export function removedPathsToDelete(dry: Pick<RollbackDryRun, 'changes'> | unde
 /**
  * Move `paths` (relative to `root`) to the OS trash; a file that is not there
  * is skipped, and so is a file Hiveku left out of a save (readLeftOut): this
- * folder keeps those.
+ * folder keeps those. On a Mac or Windows, a path that differs from a kept
+ * file only in letter case names that same file on disk (keptPathOnDisk), so
+ * it is skipped too.
  */
 async function trashLocalFiles(root: string, paths: string[], log: Log): Promise<{ trashed: number; kept: string[] }> {
   const base = path.resolve(root);
@@ -268,6 +270,11 @@ async function trashLocalFiles(root: string, paths: string[], log: Log): Promise
   for (const rel of new Set(paths)) {
     if (leftOut.has(rel)) {
       log.appendLine(`[rollback] kept ${rel}: Hiveku left it out as its own file, so it stays in this folder`);
+      continue;
+    }
+    const keptOnDisk = keptPathOnDisk(root, rel, leftOut);
+    if (keptOnDisk) {
+      log.appendLine(`[rollback] left ${rel} alone: this computer would store it as ${keptOnDisk}, which this folder keeps`);
       continue;
     }
     const abs = path.resolve(base, rel);

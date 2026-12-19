@@ -2,7 +2,8 @@
  * Hiveku's own files (server-managed): the builder's one list and its one
  * spelling rule, copied exactly from hiveku_builder
  * src/lib/builder/server-managed-files.ts at commit
- * a1533beec4029ddd8419c837bb6ac0d71176b74c (VE-X29). The builder's table of
+ * d7e8dc157f578618c127b61882995512e0e84ebc (VE-X29, the merge of
+ * hiveku_builder #3649). The builder's table of
  * spellings, src/lib/builder/__fixtures__/server-managed-files.json at the
  * same commit, is copied byte for byte to
  * test/fixtures/server-managed-files.json, and
@@ -24,9 +25,9 @@
  */
 
 /** The hiveku_builder commit this list and rule are copied from. */
-export const PINNED_BUILDER_COMMIT = 'a1533beec4029ddd8419c837bb6ac0d71176b74c';
+export const PINNED_BUILDER_COMMIT = 'd7e8dc157f578618c127b61882995512e0e84ebc';
 
-// ── Copied exactly from hiveku_builder a1533bee src/lib/builder/server-managed-files.ts ──
+// ── Copied exactly from hiveku_builder d7e8dc15 src/lib/builder/server-managed-files.ts ──
 
 export const SERVER_MANAGED_PATHS = new Set<string>([
   'soul.md',
