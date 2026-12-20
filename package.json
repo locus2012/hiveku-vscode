@@ -2,7 +2,7 @@
   "name": "hiveku-vscode",
   "displayName": "Hiveku",
   "description": "Native Source Control for Hiveku site projects in VS Code and Cursor: inline diffs, file status badges, branches, pull requests, history, rollback, and .env.local sync under ~/.hiveku/accounts.",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "publisher": "hiveku",
   "license": "MIT",
   "icon": "icon.png",

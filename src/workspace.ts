@@ -5,8 +5,10 @@
  */
 
 import * as crypto from 'crypto';
+import { readdirSync } from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { PINNED_BUILDER_COMMIT, isServerManagedFile } from './serverManaged';
 
 export const PROJECT_FILE = path.join('.hiveku', 'project.json');
 const MAX_LINK_BYTES = 256 * 1024;
@@ -88,11 +90,15 @@ export function sha256(buf: Buffer | string): string {
 
 /**
  * True for a project path walkFiles never sees: a skipped segment anywhere in
- * the path (case-insensitive), a secret `.env*` file anywhere, or a Desktop /
- * Gemini computer-local root file (`AGENTS.md`, `skills/system/run-workflow/SKILL.md`).
- * A remote file matching this is never sent as a deletion.
+ * the path (case-insensitive), a secret `.env*` file anywhere, a Desktop /
+ * Gemini computer-local root file (`AGENTS.md`, `skills/system/run-workflow/SKILL.md`),
+ * or one of Hiveku's own files (serverManaged.ts: the builder's list and
+ * spelling rule, case kept as sent). A remote file matching this is never sent
+ * as a deletion, and no download writes over or deletes a local one.
  */
 export function isIgnoredPath(rel: string): boolean {
+  // VE-A46: Hiveku never keeps its own files as a site's code, so this folder keeps them for itself.
+  if (isServerManagedFile(rel)) return true;
   const clean = rel.replace(/\\/g, '/').replace(/^\/+/, '');
   if (!clean) return false;
   const segments = clean.split('/').filter(Boolean);
@@ -105,19 +111,201 @@ export function isIgnoredPath(rel: string): boolean {
   return false;
 }
 
+// ── Files Hiveku left out of a save as its own ────────────────────────────────
+//
+// A save on a branch leaves Hiveku's own files out (VE-X28): the answer names
+// each in `left_out` with reason `server_managed`, and Hiveku keeps no copy.
+// serverManaged.ts already keeps the builder's list out of every push; a path
+// the builder leaves out that this copy of the list does not name yet (a list
+// that grew before this extension was updated) is remembered here, per folder
+// and per branch, and kept like a listed one on that branch: never sent,
+// never listed as a change, never deleted or replaced by Pull, Revert or Go
+// back. Switch keeps the entries of both the branch it leaves and the one it
+// enters, so it never deletes or replaces the only copy either way.
+// The record is stamped with the builder commit this extension's list is
+// copied from (PINNED_BUILDER_COMMIT). A record from another commit, or one
+// with no stamp (written before records were stamped), was made against an
+// older list, and the copy in this extension decides now: its entries are
+// dropped, and the next write replaces the record.
+const LEFT_OUT_FILE = path.join('.hiveku', 'left-out.json');
+const MAX_LEFT_OUT_BYTES = 1024 * 1024;
+const MAX_LEFT_OUT_PATHS = 10_000;
+
+/** The record's paths by branch. Empty when there is none, it is unreadable, or it is not stamped with PINNED_BUILDER_COMMIT. */
+async function readLeftOutRecord(root: string): Promise<Map<string, string[]>> {
+  const byBranch = new Map<string, string[]>();
+  try {
+    const dirStat = await fs.lstat(path.join(root, '.hiveku'));
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return byBranch;
+    const file = path.join(root, LEFT_OUT_FILE);
+    const st = await fs.lstat(file);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_LEFT_OUT_BYTES) return byBranch;
+    const raw = JSON.parse(await fs.readFile(file, 'utf8')) as { builder_commit?: unknown; branches?: unknown } | null;
+    if (!raw || typeof raw !== 'object') return byBranch;
+    // From an older copy of the builder's list, or not stamped: dropped.
+    if (raw.builder_commit !== PINNED_BUILDER_COMMIT) return byBranch;
+    const branches = raw.branches;
+    if (!branches || typeof branches !== 'object' || Array.isArray(branches)) return byBranch;
+    for (const branch of Object.keys(branches)) {
+      const paths = (branches as Record<string, unknown>)[branch];
+      if (!branch || !Array.isArray(paths)) continue;
+      byBranch.set(branch, paths.filter((p): p is string => typeof p === 'string' && p.length > 0));
+    }
+  } catch {
+    /* none, or unreadable: nothing remembered */
+  }
+  return byBranch;
+}
+
+/**
+ * The paths a save answered Hiveku left out as its own on `branch` (by
+ * default the branch the folder's link names; main when it has none). Empty
+ * when none or unreadable.
+ */
+export async function readLeftOut(root: string, branch?: string): Promise<Set<string>> {
+  const byBranch = await readLeftOutRecord(root);
+  if (byBranch.size === 0) return new Set();
+  const on = branch ?? ((await readProjectLink(root))?.branch || 'main');
+  return new Set(byBranch.get(on) ?? []);
+}
+
+/** Add `paths` to the left-out record for `branch` (atomic write, never through a symlink). */
+export async function rememberLeftOut(root: string, branch: string, paths: readonly string[]): Promise<void> {
+  const byBranch = await readLeftOutRecord(root);
+  const known = new Set(byBranch.get(branch) ?? []);
+  const fresh = paths.filter((p) => typeof p === 'string' && p.length > 0 && !known.has(p));
+  if (fresh.length === 0) return;
+  byBranch.set(branch, [...known, ...fresh].slice(-MAX_LEFT_OUT_PATHS));
+  const dir = path.join(root, '.hiveku');
+  await fs.mkdir(dir, { recursive: true });
+  const dirStat = await fs.lstat(dir);
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return;
+  const target = path.join(root, LEFT_OUT_FILE);
+  try {
+    const existing = await fs.lstat(target);
+    if (existing.isSymbolicLink() || !existing.isFile()) return;
+  } catch (err) {
+    if ((err as { code?: string })?.code !== 'ENOENT') throw err;
+  }
+  const body = {
+    about:
+      'Files Hiveku left out of a save as its own (server_managed), by branch. This folder keeps them: ' +
+      'the extension never pushes them on that branch, and Pull, Switch, Revert and Go back never delete or replace them. ' +
+      'Read only while builder_commit is the one the extension copies its list from.',
+    builder_commit: PINNED_BUILDER_COMMIT,
+    branches: Object.fromEntries(byBranch),
+  };
+  const tmp = `${target}.${crypto.randomUUID()}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(body, null, 2), 'utf8');
+  try {
+    await fs.rename(tmp, target);
+  } catch (err) {
+    await fs.unlink(tmp).catch(() => undefined);
+    throw err;
+  }
+}
+
+/** A path this folder keeps for itself: never synced either way (isIgnoredPath), or one Hiveku left out of a save. */
+export function isKeptPath(rel: string, leftOut: ReadonlySet<string>): boolean {
+  return isIgnoredPath(rel) || leftOut.has(rel);
+}
+
+// ── Letter case ───────────────────────────────────────────────────────────────
+//
+// On a Mac or Windows a folder does not tell SOUL.md and soul.md apart:
+// writing SOUL.md opens the soul.md already there and replaces its bytes (the
+// name on disk stays soul.md), and a walk reports only soul.md. SOUL.md is a
+// site file (serverManaged.ts keeps case), so without this a branch tree or
+// snapshot holding SOUL.md would replace Hiveku's soul.md, and SOUL.md would
+// then show as deleted and be deleted from Hiveku by the next Save a version.
+// So on such a folder, a path the disk would store under a kept path (a kept
+// file, or a file inside a kept folder such as data/marketing/, matched
+// ignoring case) counts as kept too: neither copy is written, deleted, moved
+// to the trash, listed as a change or sent as a deletion.
+//
+// Decided by platform, as the extension already decides it elsewhere
+// (scm.ts, accountBinding.ts, offboarding.ts): the default disks of a Mac
+// (APFS) and Windows (NTFS) ignore case, and Linux's do not. Probing a folder
+// would need a second spelling of a name to try, and gives a wrong answer
+// where both spellings exist. On the rare case-sensitive Mac volume the only
+// cost is that a site file whose name differs from a kept file present here
+// only in case is left as it is, never written or deleted. `caseFolding.on`
+// is exported so tests can turn it on under Linux.
+export const caseFolding = { on: process.platform === 'darwin' || process.platform === 'win32' };
+
+const lowerLeftOut = new WeakMap<ReadonlySet<string>, Set<string>>();
+
+/** Only a path whose lowercase is a kept name can be stored under one: a cheap test before reading the folder. */
+function mayLandOnKept(lower: string, leftOut: ReadonlySet<string>): boolean {
+  if (isServerManagedFile(lower)) return true;
+  if (leftOut.size === 0) return false;
+  let lowered = lowerLeftOut.get(leftOut);
+  if (!lowered) {
+    lowered = new Set([...leftOut].map((p) => p.toLowerCase()));
+    lowerLeftOut.set(leftOut, lowered);
+  }
+  return lowered.has(lower);
+}
+
+/**
+ * On a folder that ignores letter case (`fold`): the kept path the disk would
+ * store `rel` under, when that differs from `rel` (SOUL.md while soul.md is
+ * here: soul.md). Each segment is matched with the folder's own entries,
+ * exactly first, then ignoring case. null when `rel` is kept itself, when it
+ * would be stored under its own name, or when what it lands on is not kept.
+ * Synchronous, because the snapshot's extract filter is.
+ */
+export function keptPathOnDisk(
+  root: string,
+  rel: string,
+  leftOut: ReadonlySet<string>,
+  fold: boolean = caseFolding.on,
+): string | null {
+  if (!fold || typeof rel !== 'string' || !rel || rel.includes('\0') || rel.includes('\\') || path.isAbsolute(rel)) {
+    return null;
+  }
+  const segments = rel.split('/');
+  if (segments.some((s) => !s || s === '.' || s === '..')) return null;
+  if (isKeptPath(rel, leftOut) || !mayLandOnKept(rel.toLowerCase(), leftOut)) return null;
+  let dir = path.resolve(root);
+  const onDisk: string[] = [];
+  for (const seg of segments) {
+    let names: string[] = [];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      /* not there yet: the rest is stored as given */
+    }
+    const lower = seg.toLowerCase();
+    const name = names.includes(seg) ? seg : (names.find((n) => n.toLowerCase() === lower) ?? seg);
+    onDisk.push(name);
+    dir = path.join(dir, name);
+  }
+  const stored = onDisk.join('/');
+  return stored !== rel && isKeptPath(stored, leftOut) ? stored : null;
+}
+
+/** isKeptPath, plus (on a folder that ignores letter case) a path the disk would store under a kept one. */
+export function isKeptHere(root: string, rel: string, leftOut: ReadonlySet<string>): boolean {
+  return isKeptPath(rel, leftOut) || keptPathOnDisk(root, rel, leftOut) !== null;
+}
+
 /**
  * Resolve `rel` strictly inside `root`, refusing traversal, absolute paths,
- * NUL/backslashes, ignored/local-only paths, and existing symlinks along the
- * path. Returns the absolute path or `null` when unsafe.
+ * NUL/backslashes, ignored/local-only paths (Hiveku's own files among them),
+ * paths Hiveku left out of a save (`leftOut`, read from the folder when not
+ * given), a path the disk would store under one of those (letter case,
+ * keptPathOnDisk), and existing symlinks along the path. Returns the absolute
+ * path or `null` when unsafe.
  */
-export async function safeProjectTarget(root: string, rel: string): Promise<string | null> {
+export async function safeProjectTarget(root: string, rel: string, leftOut?: ReadonlySet<string>): Promise<string | null> {
   if (typeof rel !== 'string' || !rel || rel.includes('\0') || rel.includes('\\') || path.isAbsolute(rel)) {
     return null;
   }
   const clean = rel.replace(/^\/+/, '');
   const segments = clean.split('/');
   if (segments.length === 0 || segments.some((s) => !s || s === '.' || s === '..')) return null;
-  if (isIgnoredPath(clean)) return null;
+  if (isKeptHere(root, clean, leftOut ?? (await readLeftOut(root)))) return null;
 
   const base = path.resolve(root);
   const abs = path.resolve(base, clean);
@@ -137,9 +325,16 @@ export async function safeProjectTarget(root: string, rel: string): Promise<stri
   return abs;
 }
 
-/** Recursively list project-relative POSIX paths under `root`, skipping ignored/local-only files. */
-export async function walkFiles(root: string): Promise<string[]> {
+/**
+ * Recursively list project-relative POSIX paths under `root`, skipping
+ * ignored/local-only files, Hiveku's own files, and files Hiveku left out of
+ * a save (`leftOut`; by default readLeftOut for the folder's branch): the
+ * change set, every push and version, and the deletions a re-download makes
+ * all start from this list.
+ */
+export async function walkFiles(root: string, leftOut?: ReadonlySet<string>): Promise<string[]> {
   const out: string[] = [];
+  const keep = leftOut ?? (await readLeftOut(root));
   async function recurse(dir: string): Promise<void> {
     let entries: import('fs').Dirent[];
     try {
@@ -152,7 +347,7 @@ export async function walkFiles(root: string): Promise<string[]> {
       if (isIgnoredSegment(entry.name)) continue;
       const full = path.join(dir, entry.name);
       const rel = path.relative(root, full).split(path.sep).join('/');
-      if (isIgnoredPath(rel)) continue;
+      if (isKeptPath(rel, keep)) continue;
       if (entry.isDirectory()) {
         await recurse(full);
       } else if (entry.isFile()) {
@@ -239,27 +434,41 @@ export function isSnapshotAssetPath(filePath: string): boolean {
 /**
  * Make the working tree match a branch tree: write every safe tree file and
  * delete tracked local files not in the tree. Never writes outside `root`,
- * never follows symlinks, and never touches ignored/local-only files.
+ * never follows symlinks, and never touches ignored/local-only files, nor
+ * Hiveku's own files or ones it left out of a save (`opts.keep`; by default
+ * readLeftOut for the folder's branch): a tree that holds an old copy of one
+ * does not replace this folder's, and a tree without one does not delete it.
+ * Returns the tree paths it left unwritten because the disk would store them
+ * under one of those (letter case, keptPathOnDisk), each with that kept path.
  */
 export async function materializeTree(
   root: string,
   files: Array<{ path: string; content: string; encoding: 'utf-8' | 'base64' }>,
-): Promise<void> {
+  opts: { keep?: ReadonlySet<string> } = {},
+): Promise<Array<{ path: string; keptOnDisk: string }>> {
   const want = new Set<string>();
+  const keep = opts.keep ?? (await readLeftOut(root));
+  const caseTwins: Array<{ path: string; keptOnDisk: string }> = [];
   for (const f of files) {
-    const abs = await safeProjectTarget(root, f.path);
+    const clean = typeof f.path === 'string' ? f.path.replace(/^\/+/, '') : '';
+    const keptOnDisk = keptPathOnDisk(root, clean, keep);
+    if (keptOnDisk) {
+      caseTwins.push({ path: clean, keptOnDisk });
+      continue;
+    }
+    const abs = await safeProjectTarget(root, f.path, keep);
     if (!abs) continue;
-    const clean = f.path.replace(/^\/+/, '');
     want.add(clean);
     await fs.mkdir(path.dirname(abs), { recursive: true });
     const buf = f.encoding === 'base64' ? Buffer.from(f.content, 'base64') : Buffer.from(f.content, 'utf8');
     await fs.writeFile(abs, buf);
   }
-  for (const rel of await walkFiles(root)) {
+  for (const rel of await walkFiles(root, keep)) {
     if (!want.has(rel)) {
       await fs.rm(path.join(root, rel), { force: true }).catch(() => undefined);
     }
   }
+  return caseTwins;
 }
 
 // ── Baseline manifest: remote state at last pull/commit ────────────────────────

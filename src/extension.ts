@@ -54,17 +54,14 @@ import {
   buildManifest,
   captureBaseline,
   isIgnoredPath,
-  isSnapshotAssetPath,
-  materializeTree,
   safeProjectTarget,
-  walkFiles,
   writeProjectLink,
   readProjectLink,
   readBaseManifest,
   type ProjectLink,
 } from './workspace';
 import { goBackToVersion, VersionIndicator } from './versionFlows';
-import { checkoutTree, serverCaps, versionHistoryPage, versionPickItem, type VersionEntry } from './versions';
+import { serverCaps, versionHistoryPage, versionPickItem, type VersionEntry } from './versions';
 import {
   MERGE_AGAIN,
   OPEN_IN_DASHBOARD,
@@ -109,7 +106,6 @@ const scms = new Map<string, HivekuScm>();
 const scmListeners = new Map<string, vscode.Disposable[]>();
 const loadingScms = new Set<string>();
 const downloadsInFlight = new Set<string>();
-const FOLD_CASE = process.platform === 'darwin' || process.platform === 'win32';
 
 function findScmByIds(accountId: string, projectId: string): HivekuScm | undefined {
   if (!accountId || !projectId) return undefined;
@@ -2292,40 +2288,9 @@ async function pull(scm: HivekuScm): Promise<void> {
 
 async function pullInto(scm: HivekuScm, client: HivekuMcpClient): Promise<void> {
   const onBranch = scm.branch !== 'main';
-  if (onBranch) {
-    const treeData = await checkoutTree(client, scm.link.project_id, scm.branch, {
-      onNote: (note) => log.appendLine(`[pull] ${note}`),
-    });
-    await materializeTree(scm.root, treeData.files);
-    scm.link = { ...scm.link, last_pull_at: new Date().toISOString(), last_tree_etag: treeData.working_tree_etag ?? null };
-    if (!treeData.working_tree_etag) await scm.recordBranchEtag();
-    log.appendLine(`[pull] ${scm.branch}: ${treeData.files.length} file(s) from the branch working tree`);
-  } else {
-    const includeAssets = vscode.workspace
-      .getConfiguration('hiveku')
-      .get<boolean>('includeAssetsOnDownload', true);
-    const snap = await api.snapshotUrl(client, scm.link.project_id, includeAssets, undefined, { fresh: true });
-    const extracted = await downloadAndExtract(snap.download_url, scm.root);
-    // Trash locally tracked files that were deleted remotely on main so they
-    // aren't resurrected on the next push/commit (never touching ignored/local-only
-    // files, symlinks, or asset extensions omitted by the server when includeAssets is false).
-    if (extracted.size > 0) {
-      const extractedLower = FOLD_CASE ? new Set([...extracted].map((p) => p.toLowerCase())) : null;
-      const localFiles = await walkFiles(scm.root);
-      for (const rel of localFiles) {
-        if (extracted.has(rel) || (extractedLower && extractedLower.has(rel.toLowerCase()))) continue;
-        if (!includeAssets && isSnapshotAssetPath(rel)) continue;
-        const abs = await safeProjectTarget(scm.root, rel);
-        if (!abs) continue;
-        try {
-          await vscode.workspace.fs.delete(vscode.Uri.file(abs), { useTrash: true });
-        } catch {
-          /* already removed */
-        }
-      }
-    }
-    scm.link = { ...scm.link, last_pull_at: new Date().toISOString() };
-  }
+  // The files (scm.ts pullFiles): a branch's tree replaces the folder; Your site's snapshot is
+  // extracted over it and files it lacks go to the trash. Hiveku's own files stay as they are.
+  await scm.pullFiles(client);
   scm.invalidateBranchTreeCache();
   vcsDiffProvider?.invalidate(scm.link.account_id, scm.link.project_id);
   fileHistoryHandle?.invalidateAll();

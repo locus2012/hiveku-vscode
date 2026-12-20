@@ -48,6 +48,8 @@ export interface CommitSummary {
   promoted?: boolean;
   kind?: string;
   revertable?: boolean;
+  /** A branch commit that left Hiveku's own files out names them here (VE-X28); read with serverManagedSkipped(). */
+  skipped?: unknown;
 }
 
 export interface BranchVsMain {
@@ -289,6 +291,16 @@ export interface BulkSaveSummary {
   duplicates_dropped: number;
 }
 
+/**
+ * A file the save left out: it has no `results` row and Hiveku kept no copy.
+ * reason `server_managed` is one of Hiveku's own files (VE-X28, branch saves);
+ * the other reasons are key and secret files (protected-project-paths.ts).
+ */
+export interface LeftOutEntry {
+  path: string;
+  reason: string;
+}
+
 export interface BulkSaveResult {
   summary: BulkSaveSummary;
   results: Array<{ path: string; ok: boolean; error?: string; version?: number }>;
@@ -296,6 +308,28 @@ export interface BulkSaveResult {
   preview_effect?: unknown;
   partial: boolean;
   remaining_paths: string[];
+  /** Every `left_out` entry of the answer (empty when none). */
+  left_out: LeftOutEntry[];
+}
+
+/** The `left_out` entries of a save answer that carry a string path and reason; anything else is dropped. */
+export function readLeftOutEntries(raw: unknown): LeftOutEntry[] {
+  const list = readSibling<unknown>(raw, 'left_out');
+  if (!Array.isArray(list)) return [];
+  const out: LeftOutEntry[] = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    const { path: p, reason } = entry as { path?: unknown; reason?: unknown };
+    if (typeof p === 'string' && p && typeof reason === 'string') out.push({ path: p, reason });
+  }
+  return out;
+}
+
+/** The paths a branch commit names in `skipped.server_managed_paths` (VE-X28); empty when none. */
+export function serverManagedSkipped(commit: { skipped?: unknown } | undefined): string[] {
+  const skipped = commit?.skipped;
+  if (!skipped || typeof skipped !== 'object') return [];
+  return strings((skipped as { server_managed_paths?: unknown }).server_managed_paths);
 }
 
 export async function filesBulkSave(
@@ -331,6 +365,7 @@ export async function filesBulkSave(
       const raw = readSibling<unknown>(res, 'remaining_paths');
       return Array.isArray(raw) ? raw.filter((p): p is string => typeof p === 'string') : [];
     })(),
+    left_out: readLeftOutEntries(res),
   };
 }
 
