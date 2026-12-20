@@ -12,7 +12,7 @@ import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import * as tar from 'tar';
 import { edgeRefusalMessage, hivekuUserAgent } from './hivekuUserAgent';
-import { isIgnoredPath, keptPathOnDisk } from './workspace';
+import { DiskProbe, isIgnoredPath, keptPathOnDisk } from './workspace';
 
 async function assertNotSymlinkIfPresent(target: string): Promise<void> {
   try {
@@ -37,8 +37,9 @@ const NOTHING_KEPT: ReadonlySet<string> = new Set();
  * Returns the set of normalized project-relative file paths extracted from the archive.
  * Never writes an ignored/local-only path (Hiveku's own files among them), one
  * in `opts.keep` (the folder's files Hiveku left out of a save), nor one the
- * disk would store under either (letter case on a Mac or Windows,
- * keptPathOnDisk): that one is reported once to `opts.onKeptCaseTwin`.
+ * disk opens as either or cannot place (a name the folder folds: letter case,
+ * a long s, an 8.3 short name; keptPathOnDisk, asked of the disk as each
+ * entry is read): that one is reported once to `opts.onKeptCaseTwin`.
  */
 export async function downloadAndExtract(
   downloadUrl: string,
@@ -131,6 +132,7 @@ export async function downloadAndExtract(
       await fs.mkdir(destRoot, { recursive: true });
       await assertNotSymlinkIfPresent(destRoot);
       const extracted = new Set<string>();
+      const probe = new DiskProbe(destRoot);
       await tar.x({
         file: tarPath,
         cwd: destRoot,
@@ -140,9 +142,11 @@ export async function downloadAndExtract(
           const normalized = entryPath.replace(/\\/g, '/');
           if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) return false;
           const clean = normalized.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
-          if (!clean || clean.split('/').some((seg) => seg === '..')) return false;
+          // An empty or `.` segment inside the path would skip the disk check below (keptPathOnDisk
+          // answers only for a plain path) while tar still writes it, so such an entry is never written.
+          if (!clean || clean.split('/').some((seg) => seg === '..' || seg === '.' || seg === '')) return false;
           if (isIgnoredPath(clean) || opts.keep?.has(clean)) return false;
-          const keptOnDisk = keptPathOnDisk(destRoot, clean, opts.keep ?? NOTHING_KEPT);
+          const keptOnDisk = keptPathOnDisk(destRoot, clean, opts.keep ?? NOTHING_KEPT, probe);
           if (keptOnDisk) {
             opts.onKeptCaseTwin?.(clean, keptOnDisk);
             return false;

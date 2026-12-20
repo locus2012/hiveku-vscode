@@ -22,7 +22,7 @@ import * as vscode from 'vscode';
 import * as api from './hivekuApi';
 import type { HivekuMcpClient } from './mcpClient';
 import { versionNameProblem, type ChangeLists } from './versionName';
-import { isIgnoredPath, keptPathOnDisk, readLeftOut } from './workspace';
+import { DiskProbe, UNKNOWN_ON_DISK, isIgnoredPath, isKeptPath, landingWords, readLeftOut } from './workspace';
 import {
   branchBarState,
   branchLabel,
@@ -258,26 +258,29 @@ export function removedPathsToDelete(dry: Pick<RollbackDryRun, 'changes'> | unde
 /**
  * Move `paths` (relative to `root`) to the OS trash; a file that is not there
  * is skipped, and so is a file Hiveku left out of a save (readLeftOut): this
- * folder keeps those. On a Mac or Windows, a path that differs from a kept
- * file only in letter case names that same file on disk (keptPathOnDisk), so
- * it is skipped too.
+ * folder keeps those. The disk is asked which file each path opens
+ * (DiskProbe): a path it opens as a file this folder keeps (SOUL.md or ſoul.md
+ * while soul.md is here, CONNEC~1.MD on an 8.3 volume), or cannot place, is
+ * skipped too, and any other is trashed by its name on disk.
  */
 async function trashLocalFiles(root: string, paths: string[], log: Log): Promise<{ trashed: number; kept: string[] }> {
   const base = path.resolve(root);
   let trashed = 0;
   const kept: string[] = [];
   const leftOut = await readLeftOut(root);
+  const probe = new DiskProbe(root);
   for (const rel of new Set(paths)) {
     if (leftOut.has(rel)) {
       log.appendLine(`[rollback] kept ${rel}: Hiveku left it out as its own file, so it stays in this folder`);
       continue;
     }
-    const keptOnDisk = keptPathOnDisk(root, rel, leftOut);
-    if (keptOnDisk) {
-      log.appendLine(`[rollback] left ${rel} alone: this computer would store it as ${keptOnDisk}, which this folder keeps`);
+    if (isKeptPath(rel, leftOut)) continue;
+    const onDisk = probe.onDisk(rel);
+    if (onDisk === UNKNOWN_ON_DISK || (onDisk !== rel && isKeptPath(onDisk, leftOut))) {
+      log.appendLine(`[rollback] left ${rel} alone: ${landingWords(onDisk, rel)}`);
       continue;
     }
-    const abs = path.resolve(base, rel);
+    const abs = path.resolve(base, onDisk);
     if (!abs.startsWith(base + path.sep)) continue;
     let st;
     try {

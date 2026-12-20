@@ -10,8 +10,11 @@ import * as vscode from 'vscode';
 import { HivekuMcpClient } from './mcpClient';
 import * as api from './hivekuApi';
 import { downloadAndExtract } from './download';
+import { foldName } from './diskNames';
 import { SERVER_MANAGED_REASON } from './serverManaged';
 import {
+  DiskProbe,
+  UNKNOWN_ON_DISK,
   buildManifest,
   captureBaseline,
   materializeTree,
@@ -20,6 +23,8 @@ import {
   isIgnoredPath,
   isKeptHere,
   isSnapshotAssetPath,
+  landingWords,
+  WINDOWS_NAME_WORDS,
   readFileForCommit,
   readLeftOut,
   readProjectLink,
@@ -38,6 +43,22 @@ import { checkoutTree, commitVersion, nothingToSaveMessage, saveVersion, serverC
 import { versionNameProblem } from './versionName';
 import { promoteMainIfUncommitted, versionAfterPush, type PromoteOutcome } from './versionFlows';
 
+/**
+ * Where each extracted path landed, by its name on disk (`landed`), and the
+ * folded names of those the disk could not place (`unsure`): Your site's
+ * trash pass never trashes either, since the snapshot just wrote them.
+ */
+export function extractedOnDisk(probe: DiskProbe, extracted: Iterable<string>): { landed: Set<string>; unsure: Set<string> } {
+  const landed = new Set<string>();
+  const unsure = new Set<string>();
+  for (const p of extracted) {
+    const onDisk = probe.onDisk(p);
+    if (onDisk === UNKNOWN_ON_DISK) unsure.add(foldName(p));
+    else landed.add(onDisk);
+  }
+  return { landed, unsure };
+}
+
 export interface RemoteStatus {
   behind: string[]; // changed on Hiveku since you pulled, you didn't touch
   conflict: string[]; // changed on BOTH Hiveku and locally since pull
@@ -48,6 +69,8 @@ export interface RemoteStatus {
 export type ChangeKind = 'modified' | 'added' | 'deleted';
 
 const KIND_PRIORITY: Record<ChangeKind, number> = { deleted: 1, added: 2, modified: 3 };
+// Only for comparing VS Code's own file URIs with this folder (isFileInside). What a project path
+// opens on disk is asked of the disk (workspace.ts keptPathOnDisk), never decided by platform.
 const FOLD_CASE = process.platform === 'darwin' || process.platform === 'win32';
 const BRANCH_TREE_CACHE_TTL_MS = 60_000;
 
@@ -303,12 +326,13 @@ export class HivekuScm implements vscode.Disposable {
       for (const p of treeMap.keys()) if (!localMap.has(p)) deleted.push(p);
     }
     // A path the local walk never sees (IGNORE_DIRS, Hiveku's own files, files Hiveku left out of a
-    // save, and on a Mac or Windows a name that differs from one of those only in letter case) is
+    // save, and a name the disk opens as one of those: letter case, a long s, an 8.3 short name) is
     // missing here, not deleted: never list it as a deletion, or saving a version would delete it
     // from Hiveku.
     const leftOut = await readLeftOut(this.root, branch);
     if (stale()) return;
-    deleted = deleted.filter((p) => !isKeptHere(this.root, p, leftOut));
+    const probe = new DiskProbe(this.root);
+    deleted = deleted.filter((p) => !isKeptHere(this.root, p, leftOut, probe));
 
     const prevAdded = new Set<string>();
     for (const [p, k] of this.statuses) if (k === 'added') prevAdded.add(p);
@@ -375,16 +399,17 @@ export class HivekuScm implements vscode.Disposable {
     const client = await this.clientFactory();
     // Diff baseline (sent as "local") against current Hiveku → what remote changed since pull.
     const remote = await api.filesStatus(client, this.link.project_id, baseline);
-    // Never a file this folder keeps (Hiveku's own files, files it left out of a save, and on a Mac
-    // or Windows a name that differs from one of those only in letter case): no Pull brings one
-    // in, so it would say "moved ahead" on every Push and Save a version.
+    // Never a file this folder keeps (Hiveku's own files, files it left out of a save, and a name
+    // the disk opens as one of those): no Pull brings one in, so it would say "moved ahead" on
+    // every Push and Save a version.
     const leftOut = await readLeftOut(this.root, this.branch);
+    const probe = new DiskProbe(this.root);
     const remoteChanged = new Set<string>(
       [
         ...remote.changed.map((f) => f.path),
         ...remote.only_remote.map((f) => f.path), // added on Hiveku
         ...remote.only_local.map((f) => f.path), // deleted on Hiveku
-      ].filter((p) => !isKeptHere(this.root, p, leftOut)),
+      ].filter((p) => !isKeptHere(this.root, p, leftOut, probe)),
     );
 
     // Local working tree vs baseline → what you changed since pull.
@@ -505,8 +530,23 @@ export class HivekuScm implements vscode.Disposable {
     });
     // Files Hiveku left out of a save on the branch being left or the one being entered: this
     // folder holds the only copy, so the switch neither deletes nor replaces one.
-    const keep = new Set([...(await readLeftOut(this.root, this.branch)), ...(await readLeftOut(this.root, branchName))]);
-    this.logCaseTwins('switch', await materializeTree(this.root, tree.files, { keep }));
+    const leaving = await readLeftOut(this.root, this.branch);
+    const entering = await readLeftOut(this.root, branchName);
+    const keep = new Set([...leaving, ...entering]);
+    const twins = await materializeTree(this.root, tree.files, { keep });
+    this.logCaseTwins('switch', twins);
+    // A name in the entered branch's tree that the disk opens as a file kept only because the branch
+    // being left had it left out (a teammate's Data/Brand-Guide.md over this folder's
+    // data/brand-guide.md, on a Mac) was left unwritten above. That kept file is remembered for the
+    // entered branch too, so the refresh there keeps it as the switch did: the teammate's file is
+    // never listed as deleted, and never deleted from Hiveku by a Save a version (review n6 of
+    // VE-A46). Every other entry stays per branch (review m2).
+    const carried = [...new Set(twins.map((t) => t.keptOnDisk))].filter((p) => leaving.has(p) && !entering.has(p));
+    if (carried.length > 0) {
+      await rememberLeftOut(this.root, branchName, carried).catch((e) =>
+        this.log.appendLine(`[switch] could not remember the files kept from ${this.branch}: ${(e as Error).message}`),
+      );
+    }
     this.link = {
       ...this.link,
       branch: branchName,
@@ -535,9 +575,9 @@ export class HivekuScm implements vscode.Disposable {
    *   then local files the snapshot lacks are moved to the trash (never asset
    *   files when the snapshot left assets out).
    * Hiveku's own files and files it left out of a save are never written,
-   * deleted or trashed (workspace.ts isKeptPath), nor is a path that differs
-   * from one only in letter case on a Mac or Windows (keptPathOnDisk): they
-   * stay as they are.
+   * deleted or trashed (workspace.ts isKeptPath), nor is a path the disk
+   * opens as one of them or cannot place (keptPathOnDisk): they stay as they
+   * are.
    * The caller writes the link (this.link) and, on Your site, the baseline.
    */
   async pullFiles(client: HivekuMcpClient): Promise<void> {
@@ -565,12 +605,15 @@ export class HivekuScm implements vscode.Disposable {
     // files, Hiveku's own files, symlinks, or asset extensions omitted by the server
     // when includeAssets is false).
     if (extracted.size > 0) {
-      const extractedLower = FOLD_CASE ? new Set([...extracted].map((p) => p.toLowerCase())) : null;
+      // The local files the snapshot just wrote, by their names on disk: on a folder that folds
+      // names, Index.html extracted over a local index.html is that same file, never trashed.
+      const probe = new DiskProbe(this.root);
+      const { landed, unsure } = extractedOnDisk(probe, extracted);
       const localFiles = await walkFiles(this.root);
       for (const rel of localFiles) {
-        if (extracted.has(rel) || (extractedLower && extractedLower.has(rel.toLowerCase()))) continue;
+        if (extracted.has(rel) || landed.has(rel) || unsure.has(foldName(rel))) continue;
         if (!includeAssets && isSnapshotAssetPath(rel)) continue;
-        const abs = await safeProjectTarget(this.root, rel, leftOut);
+        const abs = await safeProjectTarget(this.root, rel, leftOut, probe);
         if (!abs) continue;
         try {
           await vscode.workspace.fs.delete(vscode.Uri.file(abs), { useTrash: true });
@@ -582,12 +625,14 @@ export class HivekuScm implements vscode.Disposable {
     this.link = { ...this.link, last_pull_at: new Date().toISOString() };
   }
 
-  /** One output line per path a download left unwritten because this computer's folders ignore letter case. */
+  /**
+   * One output line per path a download left unwritten because the disk opens it as a file this folder keeps,
+   * cannot place it, or, on Windows, because Windows cannot store its name as written (no second file is involved).
+   */
   private logCaseTwins(step: string, twins: ReadonlyArray<{ path: string; keptOnDisk: string }>): void {
     for (const t of twins) {
-      this.log.appendLine(
-        `[${step}] left ${t.path} out: this computer would store it as ${t.keptOnDisk}, which this folder keeps. Neither is changed.`,
-      );
+      const words = landingWords(t.keptOnDisk, t.path);
+      this.log.appendLine(`[${step}] left ${t.path} out: ${words}.${words === WINDOWS_NAME_WORDS ? '' : ' Neither is changed.'}`);
     }
   }
 
@@ -899,8 +944,9 @@ export class HivekuScm implements vscode.Disposable {
     // files it left out of a save (an old branch can still hold a soul.md).
     const leftOut = await readLeftOut(this.root, this.branch);
     const allMissing = [...treeMap.keys()].filter((p) => !localSet.has(p));
-    const shielded = allMissing.filter((p) => isKeptHere(this.root, p, leftOut));
-    let toDelete = allMissing.filter((p) => !isKeptHere(this.root, p, leftOut));
+    const probe = new DiskProbe(this.root);
+    const shielded = allMissing.filter((p) => isKeptHere(this.root, p, leftOut, probe));
+    let toDelete = allMissing.filter((p) => !isKeptHere(this.root, p, leftOut, probe));
     if (shielded.length > 0) {
       this.log.appendLine(
         `[push] not deleting ${shielded.length} remote path(s) this folder never syncs (ignored, or Hiveku's own files): ${shielded.slice(0, 5).join(', ')}${shielded.length > 5 ? '…' : ''}`,
