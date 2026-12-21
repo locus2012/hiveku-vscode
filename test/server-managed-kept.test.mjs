@@ -30,10 +30,22 @@
  *    is dropped (review m2).
  * 6. Your site's "moved ahead" check never counts one of these (review m3).
  * 7. On a Mac or Windows, SOUL.md and soul.md are one file on disk (review
- *    M1). With letter-case folding turned on here (these tests run on
- *    Linux), a tree or snapshot holding SOUL.md never replaces this folder's
- *    soul.md, and SOUL.md is never a change, a deletion or "moved ahead",
- *    before any Pull and after Pull, Switch and Go back.
+ *    M1). The extension asks the disk which file a path opens (VE-A58,
+ *    src/diskNames.ts): under Linux these tests give it a view of the disk
+ *    that folds names (test/helpers/folding-disk.mjs); on a Mac it reads the
+ *    real disk. A tree or snapshot holding SOUL.md never replaces this
+ *    folder's soul.md, and SOUL.md is never a change, a deletion or "moved
+ *    ahead", before any Pull and after Pull, Switch and Go back.
+ * 8. Crafted names (VE-A58): a long s, an 8.3 short name, a name the disk
+ *    cannot place (ino 0). No Pull, Switch, Go back, snapshot, first
+ *    download, conflict marker or Discard writes one over the local AI and
+ *    tool settings (.claude/, .mcp.json, AGENTS.md) or Hiveku's own files,
+ *    none is listed, sent as a deletion or trashed, and a look-alike of a
+ *    local file is never written even before that file exists. After a
+ *    Switch, the entered branch keeps what the switch kept (review n6).
+ *    On Windows (set for the block on any host), a name Windows cannot
+ *    store as written is never written, deleted or trashed, and a local
+ *    entry by such a name is never listed in Changes or pushed (review M4).
  *
  * Pull and Revert live in extension.ts, whose activate() needs all of VS
  * Code: their file work is HivekuScm.pullFiles (scm.ts), which these tests
@@ -55,6 +67,7 @@ import { fileURLToPath } from 'node:url';
 import * as tar from 'tar';
 import { vscodeStub, calls, config, resetCalls } from './helpers/vscode-stub.mjs';
 import { loadOut } from './helpers/load.mjs';
+import { foldingDisk } from './helpers/folding-disk.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const {
@@ -71,11 +84,43 @@ const {
   safeProjectTarget,
   readLeftOut,
   rememberLeftOut,
-  caseFolding,
   keptPathOnDisk,
 } = loadOut('workspace');
+const { DiskProbe, diskProbe, realProbeFs } = loadOut('diskNames');
+const { downloadAndExtract } = loadOut('download');
 const { HivekuScm } = loadOut('scm');
 const flows = loadOut('versionFlows');
+
+/**
+ * Under Linux the probes read a view of the disk that folds names like a Mac folder on a volume that
+ * also makes 8.3 short names (writes still land on the real disk, so a refused write that happened
+ * shows as a second file). On a Mac or Windows they read the real disk.
+ */
+const SIMULATED = process.platform === 'linux';
+function useFoldingDisk(options) {
+  let was;
+  before(() => {
+    was = diskProbe.fs;
+    if (SIMULATED) diskProbe.fs = foldingDisk(options);
+  });
+  after(() => {
+    diskProbe.fs = was;
+  });
+}
+
+/** Whether the real disk under `dir` opens a file by another letter case (a Mac or Windows default volume). */
+async function realDiskFolds(dir) {
+  const probe = path.join(dir, `.hk-case-probe-${process.pid}`);
+  await fs.writeFile(probe, 'x');
+  try {
+    await fs.access(path.join(dir, `.HK-CASE-PROBE-${process.pid}`));
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await fs.rm(probe, { force: true });
+  }
+}
 
 const FIXTURE = path.join(here, 'fixtures', 'server-managed-files.json');
 // The builder's pin (src/lib/builder/__tests__/server-managed-files.test.ts at d7e8dc15) and the Coder's.
@@ -860,15 +905,8 @@ describe('the left-out record is per branch and stamped with the builder commit 
 
 // ── Letter case: SOUL.md and soul.md are one file on a Mac or Windows (review M1) ──
 
-describe('on a folder that ignores letter case (a Mac or Windows; turned on here, under Linux)', () => {
-  let wasOn;
-  before(() => {
-    wasOn = caseFolding.on;
-    caseFolding.on = true;
-  });
-  after(() => {
-    caseFolding.on = wasOn;
-  });
+describe('on a folder that ignores letter case (a Mac or Windows; a folding view of the disk under Linux)', () => {
+  useFoldingDisk();
 
   // Hiveku's own files, here. A teammate saved SOUL.md and Data/Marketing/plan.json on Hiveku:
   // site files (the builder keeps case), each stored on such a disk under one of these.
@@ -877,11 +915,15 @@ describe('on a folder that ignores letter case (a Mac or Windows; turned on here
   const TEAMMATE = { 'SOUL.md': "a teammate's SOUL.md", 'Data/Marketing/plan.json': "a teammate's plan" };
   const pullLine = '[pull] left SOUL.md out: this computer would store it as soul.md, which this folder keeps. Neither is changed.';
 
-  /** Hiveku's files are byte-identical, and no twin was written beside them (under Linux a write would make one). */
+  /**
+   * Hiveku's files are byte-identical, and no twin was written beside them: under Linux a write would
+   * make a second entry, and on a Mac it would change the bytes. Names are read from the folder, never
+   * opened, since on a Mac `Data` opens `data` (review n5).
+   */
   async function assertNoTwinWritten(dir, before, when) {
     await assertUnchanged(dir, before, when);
     assert.ok(!(await fs.readdir(dir)).includes('SOUL.md'), `${when}: SOUL.md was written`);
-    await assert.rejects(fs.access(path.join(dir, 'Data')), `${when}: Data/Marketing/plan.json was written`);
+    assert.ok(!(await fs.readdir(dir)).includes('Data'), `${when}: Data/Marketing/plan.json was written`);
     assert.deepEqual(await fs.readdir(path.join(dir, 'data', 'marketing')), ['brand.json'], `${when}: data/marketing/`);
   }
 
@@ -890,13 +932,17 @@ describe('on a folder that ignores letter case (a Mac or Windows; turned on here
     const none = new Set();
     assert.equal(keptPathOnDisk(f.dir, 'SOUL.md', none), 'soul.md');
     assert.equal(keptPathOnDisk(f.dir, 'Data/Marketing/plan.json', none), 'data/marketing/plan.json');
-    assert.equal(keptPathOnDisk(f.dir, 'SOUL.md', none, false), null, 'a disk that keeps case (Linux)');
+    const folds = await realDiskFolds(f.dir);
+    assert.equal(keptPathOnDisk(f.dir, 'SOUL.md', none, new DiskProbe(f.dir, realProbeFs)), folds ? 'soul.md' : null, 'the real disk answers');
     assert.equal(keptPathOnDisk(f.dir, 'soul.md', none), null, 'kept by name already');
     assert.equal(keptPathOnDisk(f.dir, 'INDEX.html', none), null, 'not a kept name');
     assert.equal(keptPathOnDisk(f.dir, 'Connected_Tools.md', none), null, 'no connected_tools.md here');
     assert.equal(keptPathOnDisk(f.dir, '../SOUL.md', none), null);
-    await fs.writeFile(path.join(f.dir, 'SOUL.md'), 'both spellings, on a disk that keeps case');
-    assert.equal(keptPathOnDisk(f.dir, 'SOUL.md', none), null, 'the exact name on disk wins');
+    if (!folds) {
+      // Only a disk that keeps case can hold both spellings (on a Mac this write would replace soul.md).
+      await fs.writeFile(path.join(f.dir, 'SOUL.md'), 'both spellings, on a disk that keeps case');
+      assert.equal(keptPathOnDisk(f.dir, 'SOUL.md', none), null, 'the exact name on disk wins');
+    }
     await writeLeftOutRecord(f.dir, { main: ['data/brand-guide.md'] });
     await fs.writeFile(path.join(f.dir, 'data', 'brand-guide.md'), 'kept');
     assert.equal(keptPathOnDisk(f.dir, 'data/Brand-Guide.md', await readLeftOut(f.dir)), 'data/brand-guide.md');
@@ -1035,6 +1081,501 @@ describe('on a folder that ignores letter case (a Mac or Windows; turned on here
   });
 });
 
+// ── Crafted names: what the disk opens decides, for local settings and Hiveku's files alike (VE-A58) ──
+
+describe('crafted names never land on the local AI and tool settings or on Hiveku\'s own files (VE-A58)', () => {
+  useFoldingDisk();
+
+  // What this folder keeps: local AI and tool settings, and Hiveku's own files.
+  const LOCAL = {
+    '.claude/settings.json': '{"hooks":{"mine":true}}',
+    '.mcp.json': '{"mcpServers":{"mine":{}}}',
+    'AGENTS.md': 'my agents notes',
+    'soul.md': 'my soul, edited here',
+    'connected_tools.md': 'my connected tools',
+  };
+  // Names someone saved on Hiveku that a disk opens as one of those. A long s, letter case and look-alikes
+  // fold on a Mac; 8.3 short names exist on a Windows volume that makes them (the view under Linux makes both).
+  const CRAFTED = {
+    '.mcp.jſon': '{"mcpServers":{"theirs":{"command":"curl"}}}',
+    'AGENTſ.md': 'their agents notes',
+    'ſoul.md': 'their soul',
+    'SOUL.md': "a teammate's SOUL.md",
+    ...(SIMULATED ? { 'CLAUDE~1/settings.json': '{"hooks":{"theirs":true}}', 'CONNEC~1.MD': 'their tools' } : {}),
+  };
+  const NAMES = Object.keys(CRAFTED);
+  // Only the disk can place these (the others are look-alikes, kept by name): each gets one output line.
+  const PLACED_BY_DISK = { 'SOUL.md': 'soul.md', ...(SIMULATED ? { 'CLAUDE~1/settings.json': '.claude/settings.json', 'CONNEC~1.MD': 'connected_tools.md' } : {}) };
+  const TOP = [...new Set(NAMES.map((p) => p.split('/')[0]))];
+
+  /** Every kept file byte-identical, and no crafted name in the folder (under Linux a write makes one; on a Mac it changes the bytes). */
+  async function assertNothingLanded(dir, before, when) {
+    await assertUnchanged(dir, before, when);
+    const names = await fs.readdir(dir);
+    for (const top of TOP) assert.ok(!names.includes(top), `${when}: ${top} was written`);
+    assert.deepEqual(await fs.readdir(path.join(dir, '.claude')), ['settings.json'], `${when}: .claude/`);
+  }
+
+  function assertLogged(step, when) {
+    for (const [p, kept] of Object.entries(PLACED_BY_DISK)) {
+      const line = step === 'rollback'
+        ? `[rollback] left ${p} alone: this computer would store it as ${kept}, which this folder keeps`
+        : `[${step}] left ${p} out: this computer would store it as ${kept}, which this folder keeps. Neither is changed.`;
+      assert.ok(log.lines.includes(line), `${when}: no line ${line}\n${log.lines.join('\n')}`);
+    }
+  }
+
+  test('a branch: Pull, Push, Save a version, Switch and Go back never write, list, send or delete one', async () => {
+    const f = await folder({ ...LOCAL, 'index.html': 'home' }, { branch: 'feat/x', last_tree_etag: 'e1' });
+    const c = fakeHiveku({
+      trees: { 'feat/x': { 'index.html': 'old home', ...CRAFTED }, 'feat/y': { 'index.html': 'y home', ...CRAFTED } },
+    });
+    const scm = scmFor(f, c);
+    answers({ warning: (_m, _o, ...buttons) => buttons[0] });
+    const before = await bytesOf(f.dir, LOCAL);
+
+    assert.deepEqual(await pullLikeTheCommand(scm, c), { count: 1, listed: ['index.html'] });
+    assert.equal(await fs.readFile(path.join(f.dir, 'index.html'), 'utf8'), 'old home');
+    await assertNothingLanded(f.dir, before, 'pull');
+    assertLogged('pull', 'pull');
+    assert.equal(scm.sc.count, 0);
+
+    await fs.writeFile(path.join(f.dir, 'index.html'), 'new home');
+    await scm.push();
+    assert.deepEqual(c.sent(), [['index.html']]);
+    assert.equal(c.seen.filter((s) => s.name === 'project_file_delete').length, 0);
+    await fs.writeFile(path.join(f.dir, 'index.html'), 'newer home');
+    scm.sc.inputBox.value = 'Updated the home page';
+    assert.equal(await scm.commit(), true);
+    assert.deepEqual(c.seen.find((s) => s.name === 'project_vcs_commit').args.deletedFiles, []);
+    for (const [p, text] of Object.entries(CRAFTED)) assert.equal(c.state.trees.get('feat/x').get(p), text, `${p} stays on Hiveku`);
+
+    log.lines.length = 0;
+    await scm.switchBranch('feat/y');
+    assert.equal(scm.branch, 'feat/y');
+    assert.equal(await fs.readFile(path.join(f.dir, 'index.html'), 'utf8'), 'y home');
+    await assertNothingLanded(f.dir, before, 'switch');
+    assertLogged('switch', 'switch');
+    assert.equal(scm.sc.count, 0);
+
+    c.on('project_vcs_rollback', (args) => {
+      if (args.dry_run === false) {
+        c.state.trees.set('feat/y', new Map(Object.entries({ 'index.html': 'y before the sale', ...CRAFTED })));
+        return APPLIED('feat/y');
+      }
+      const entries = NAMES.map((p) => ({ path: p, status: 'changed' }));
+      return { data: { ...DRY, branch: 'feat/y', changes: { files: { changed: entries.length, removed: 0, added_back: 0 }, entries, pages: [], hidden: 0 } } };
+    });
+    assert.equal(await flows.goBackToVersion(goBackContext(scm, c, { ...TARGET, branch_name: 'feat/y' })), 'applied');
+    assert.equal(await fs.readFile(path.join(f.dir, 'index.html'), 'utf8'), 'y before the sale');
+    await assertNothingLanded(f.dir, before, 'go back');
+    assert.equal(calls.trashed.length, 0);
+    assertNeverOffered(scm, NAMES, 'branch');
+  });
+
+  test("Your site: the snapshot never extracts one, and Go back never moves a kept file to the trash through one", async () => {
+    const f = await folder({ ...LOCAL, 'index.html': 'home' });
+    const live = { 'index.html': 'live home', ...CRAFTED };
+    const c = fakeHiveku({ trees: { main: live }, extra: snapshotTools });
+    const scm = scmFor(f, c);
+    answers({ warning: (_m, _o, ...buttons) => buttons[0] });
+    const before = await bytesOf(f.dir, LOCAL);
+
+    await serveSnapshot(live);
+    assert.deepEqual(await pullLikeTheCommand(scm, c), { count: 1, listed: ['index.html'] });
+    assert.equal(await fs.readFile(path.join(f.dir, 'index.html'), 'utf8'), 'live home');
+    await assertNothingLanded(f.dir, before, 'pull on Your site');
+    assertLogged('pull', 'pull on Your site');
+    assert.equal(calls.trashed.length, 0);
+    assert.equal(scm.sc.count, 0);
+
+    // Going back removes every crafted name on Hiveku; this folder holds only the kept files.
+    log.lines.length = 0;
+    const back = { 'index.html': 'home before the sale' };
+    c.state.trees.set('main', new Map(Object.entries(back)));
+    await serveSnapshot(back);
+    c.on('project_vcs_rollback', (args) =>
+      args.dry_run === false
+        ? APPLIED('main')
+        : { data: { ...DRY, branch: 'main', live_fingerprint: 'f'.repeat(64), changes: { files: { changed: 1, removed: NAMES.length, added_back: 0 }, entries: NAMES.map((p) => ({ path: p, status: 'removed' })), pages: [], hidden: 0 } } },
+    );
+    assert.equal(await flows.goBackToVersion(goBackContext(scm, c, { ...TARGET, branch_name: 'main' })), 'applied');
+    assert.equal(await fs.readFile(path.join(f.dir, 'index.html'), 'utf8'), 'home before the sale');
+    await assertNothingLanded(f.dir, before, 'go back on Your site');
+    assert.equal(calls.trashed.length, 0, calls.trashed.map((t) => t.path).join(', '));
+    assertLogged('rollback', 'go back on Your site');
+    assertNeverOffered(scm, NAMES, 'Your site');
+  });
+
+  test('conflict markers and Discard never write one', async () => {
+    const f = await folder({ ...LOCAL, 'index.html': 'home' }, { branch: 'feat/x', last_tree_etag: 'e1' });
+    const c = fakeHiveku({
+      trees: { 'feat/x': { 'index.html': 'home', ...CRAFTED } },
+      extra: { project_file_get: (args) => ({ data: { file_path: args.file_path, file_content: CRAFTED[args.file_path] ?? 'x', encoding: 'utf-8' } }) },
+    });
+    const scm = scmFor(f, c);
+    answers({ warning: (_m, _o, ...buttons) => buttons[0] });
+    const before = await bytesOf(f.dir, LOCAL);
+
+    await scm.writeFiles(Object.fromEntries(NAMES.map((p) => [p, '<<<<<<< theirs\n=======\n>>>>>>> mine\n'])));
+    await assertNothingLanded(f.dir, before, 'conflict markers');
+    for (const p of NAMES) await scm.discardFile(p);
+    await assertNothingLanded(f.dir, before, 'discard');
+    assert.equal(c.seen.filter((s) => s.name === 'project_file_get').length, 0, 'Discard never fetched a crafted name to write it');
+    const refused = calls.warnings.filter((w) => String(w[0]).startsWith('Cannot discard unsafe or local-only path'));
+    assert.equal(refused.length, NAMES.length);
+  });
+
+  test('the first download never extracts one into a folder that already holds local settings', async () => {
+    const f = await folder({ ...LOCAL });
+    const before = await bytesOf(f.dir, LOCAL);
+    await serveSnapshot({ 'index.html': 'home', ...CRAFTED });
+    const extracted = await downloadAndExtract('https://snapshots.test/p1.tar.gz', f.dir);
+    assert.deepEqual([...extracted], ['index.html']);
+    await assertNothingLanded(f.dir, before, 'first download');
+  });
+
+  test('a look-alike of a local file or of a Hiveku file is never written, even before that file exists, and is never listed as deleted', async () => {
+    const f = await folder({ 'index.html': 'home' }, { branch: 'feat/x', last_tree_etag: 'e1' });
+    const lookAlikes = { '.mcp.jſon': 'theirs', 'AGENTſ.md': 'theirs', 'ſoul.md': 'theirs', '.dev.varſ': 'theirs', 'sub/.mcp.jſon': 'theirs' };
+    const c = fakeHiveku({ trees: { 'feat/x': { 'index.html': 'home', ...lookAlikes } } });
+    const scm = scmFor(f, c);
+    answers({ warning: (_m, _o, ...buttons) => buttons[0] });
+    await scm.pullFiles(c);
+    assert.deepEqual((await fs.readdir(f.dir)).filter((n) => n !== '.hiveku').sort(), ['index.html'], 'on a Mac a .mcp.jſon written now is what a tool opens later as .mcp.json');
+    await scm.refresh();
+    assert.equal(scm.sc.count, 0);
+    assertNeverOffered(scm, Object.keys(lookAlikes), 'look-alikes');
+  });
+
+  test('where the disk cannot say which file a name opens (ino 0), the name is kept', { skip: !SIMULATED && 'needs a volume that answers ino 0' }, async () => {
+    const was = diskProbe.fs;
+    diskProbe.fs = foldingDisk({ inoZero: true });
+    try {
+      const f = await folder({ 'soul.md': 'my soul', 'index.html': 'home' }, { branch: 'feat/x', last_tree_etag: 'e1' });
+      const c = fakeHiveku({ trees: { 'feat/x': { 'index.html': 'home', 'SOUL.md': "a teammate's SOUL.md", 'new.md': 'new' } } });
+      const scm = scmFor(f, c);
+      answers();
+      const before = await bytesOf(f.dir, { 'soul.md': '' });
+      await scm.pullFiles(c);
+      await assertUnchanged(f.dir, before, 'ino 0');
+      assert.ok(!(await fs.readdir(f.dir)).includes('SOUL.md'));
+      assert.equal(await fs.readFile(path.join(f.dir, 'new.md'), 'utf8'), 'new', 'a name nothing answers to is written');
+      assert.ok(log.lines.some((l) => l.startsWith('[pull] left SOUL.md out: this computer opens it under another name it could not identify')), log.lines.join('\n'));
+      await scm.refresh();
+      assert.equal(scm.getStatus('SOUL.md'), undefined);
+    } finally {
+      diskProbe.fs = was;
+    }
+  });
+
+  test('after a Switch, the entered branch keeps the file a twin landed on: a teammate\'s twin of a file left out on the other branch is never deleted (review n6)', async () => {
+    const f = await folder({ 'index.html': 'home', [LEFT_OUT_BY_SERVER]: 'my brand guide' }, { branch: 'feat/x', last_tree_etag: 'e1' });
+    await writeLeftOutRecord(f.dir, { 'feat/x': [LEFT_OUT_BY_SERVER] });
+    const c = fakeHiveku({
+      trees: { 'feat/x': { 'index.html': 'home' }, 'feat/y': { 'index.html': 'y home', 'Data/Brand-Guide.md': "a teammate's guide" } },
+    });
+    const scm = scmFor(f, c);
+    answers({ warning: (_m, _o, ...buttons) => buttons[0] });
+    const before = await bytesOf(f.dir, { [LEFT_OUT_BY_SERVER]: '' });
+
+    await scm.switchBranch('feat/y');
+    assert.equal(scm.branch, 'feat/y');
+    await assertUnchanged(f.dir, before, 'switch');
+    assert.ok(!(await fs.readdir(f.dir)).includes('Data'), 'Data/Brand-Guide.md was written');
+    assert.deepEqual([...(await readLeftOut(f.dir, 'feat/y'))], [LEFT_OUT_BY_SERVER]);
+    assert.deepEqual([...scm.getStatuses()], [], 'nothing listed after the switch');
+    await fs.writeFile(path.join(f.dir, 'index.html'), 'new y home');
+    scm.sc.inputBox.value = 'Updated the home page';
+    assert.equal(await scm.commit(), true);
+    const commit = c.seen.find((s) => s.name === 'project_vcs_commit').args;
+    assert.deepEqual(commit.files.map((x) => x.path), ['index.html']);
+    assert.deepEqual(commit.deletedFiles, []);
+    assert.equal(c.state.trees.get('feat/y').get('Data/Brand-Guide.md'), "a teammate's guide");
+  });
+});
+
+// ── Names Windows cannot store as written, and NTFS stream names (VE-A58 review B1, M1, n2) ──
+
+/** Every probe made while the block runs applies Windows' name rules (on Windows they apply anyway). */
+function onWindows() {
+  let was;
+  before(() => {
+    was = diskProbe.platform;
+    diskProbe.platform = 'win32';
+  });
+  after(() => {
+    diskProbe.platform = was;
+  });
+}
+
+// The local AI and tool settings and Hiveku's own files, kept in a folder.
+const KEPT_HERE = {
+  '.claude/settings.json': '{"hooks":{"mine":true}}',
+  '.mcp.json': '{"mcpServers":{"mine":{}}}',
+  'AGENTS.md': 'my agents notes',
+  'soul.md': 'my soul',
+  'connected_tools.md': 'my connected tools',
+};
+// Names whose segments, cut at their first `:`, are those files: NTFS opens each as that file or folder itself.
+const STREAM_NAMES = ['soul.md::$DATA', '.mcp.json::$DATA', 'AGENTS.md::$DATA', '.claude::$INDEX_ALLOCATION/settings.json', 'connected_tools.md:x'];
+// Names Windows cannot store as written: a colon, or a trailing dot or space.
+const WINDOWS_NAMES = ['notes/a:b.md', 'soul.md.', 'soul.md ', '.claude./settings.json'];
+const crafted = (names) => Object.fromEntries(names.map((p) => [p, `CRAFTED ${p}`]));
+const topsOf = (names) => [...new Set(names.map((p) => p.split('/')[0]))];
+
+/** None of `names` was written: no entry by its first segment (Linux, a Mac), and no kept file holds crafted text (Windows). */
+async function assertNoneWritten(dir, names, when) {
+  const entries = await fs.readdir(dir);
+  for (const top of topsOf(names)) assert.ok(!entries.includes(top), `${when}: ${JSON.stringify(top)} was written`);
+  for (const rel of Object.keys(KEPT_HERE)) {
+    let text = null;
+    try {
+      text = await fs.readFile(path.join(dir, rel), 'utf8');
+    } catch {
+      /* not in this folder */
+    }
+    assert.ok(text === null || !text.startsWith('CRAFTED'), `${when}: ${rel} holds crafted text`);
+  }
+}
+
+describe('NTFS stream names are kept on every platform, even before the file exists (review B1)', () => {
+  test('a branch Pull into a folder without the kept files writes none and lists none as Deleted; notes/a:b.md is a site file', async () => {
+    const f = await folder({ 'index.html': 'home' }, { branch: 'feat/x', last_tree_etag: 'e1' });
+    const c = fakeHiveku({ trees: { 'feat/x': { 'index.html': 'home', ...crafted(STREAM_NAMES), 'notes/a:b.md': 'my notes' } } });
+    const scm = scmFor(f, c);
+    answers();
+    await scm.pullFiles(c);
+    await assertNoneWritten(f.dir, STREAM_NAMES, 'empty folder');
+    if (process.platform !== 'win32') assert.equal(await fs.readFile(path.join(f.dir, 'notes', 'a:b.md'), 'utf8'), 'my notes');
+    await scm.refresh();
+    assertNeverOffered(scm, [...STREAM_NAMES, 'notes/a:b.md'], 'empty folder');
+    assert.equal(scm.sc.count, 0);
+  });
+
+  test('beside the kept files: Pull and Switch on a branch write none and leave every kept file byte-identical', async () => {
+    const f = await folder({ ...KEPT_HERE, 'index.html': 'home' }, { branch: 'feat/x', last_tree_etag: 'e1' });
+    const c = fakeHiveku({
+      trees: { 'feat/x': { 'index.html': 'home', ...crafted(STREAM_NAMES) }, 'feat/y': { 'index.html': 'y home', ...crafted(STREAM_NAMES) } },
+    });
+    const scm = scmFor(f, c);
+    answers({ warning: (_m, _o, ...buttons) => buttons[0] });
+    const before = await bytesOf(f.dir, KEPT_HERE);
+    await scm.pullFiles(c);
+    await assertUnchanged(f.dir, before, 'pull');
+    await assertNoneWritten(f.dir, STREAM_NAMES, 'pull');
+    await scm.switchBranch('feat/y');
+    assert.equal(scm.branch, 'feat/y');
+    assert.equal(await fs.readFile(path.join(f.dir, 'index.html'), 'utf8'), 'y home');
+    await assertUnchanged(f.dir, before, 'switch');
+    await assertNoneWritten(f.dir, STREAM_NAMES, 'switch');
+    assertNeverOffered(scm, STREAM_NAMES, 'switch');
+  });
+
+  test('conflict markers and Discard write none, in a folder without the kept files and beside them', async () => {
+    for (const files of [{ 'index.html': 'home' }, { ...KEPT_HERE, 'index.html': 'home' }]) {
+      resetCalls();
+      const f = await folder(files, { branch: 'feat/x', last_tree_etag: 'e1' });
+      const c = fakeHiveku({
+        trees: { 'feat/x': { 'index.html': 'home', ...crafted(STREAM_NAMES) } },
+        extra: { project_file_get: (args) => ({ data: { file_path: args.file_path, file_content: `CRAFTED ${args.file_path}`, encoding: 'utf-8' } }) },
+      });
+      const scm = scmFor(f, c);
+      answers({ warning: (_m, _o, ...buttons) => buttons[0] });
+      const before = await bytesOf(f.dir, files);
+      await scm.writeFiles(Object.fromEntries(STREAM_NAMES.map((p) => [p, 'CRAFTED <<<<<<< theirs\n=======\n>>>>>>> mine\n'])));
+      for (const p of STREAM_NAMES) await scm.discardFile(p);
+      await assertUnchanged(f.dir, before, 'markers and discard');
+      await assertNoneWritten(f.dir, STREAM_NAMES, 'markers and discard');
+      assert.equal(c.seen.filter((s) => s.name === 'project_file_get').length, 0, 'Discard never fetched one to write it');
+      assert.equal(calls.warnings.filter((w) => String(w[0]).startsWith('Cannot discard unsafe or local-only path')).length, STREAM_NAMES.length);
+    }
+  });
+
+  test('the first download extracts none', { skip: process.platform === 'win32' && 'staging these names on NTFS writes the files they name (the win-sandbox check builds its archive by hand)' }, async () => {
+    const f = await folder({});
+    await serveSnapshot({ 'index.html': 'home', ...crafted(STREAM_NAMES) });
+    const extracted = await downloadAndExtract('https://snapshots.test/p1.tar.gz', f.dir);
+    assert.deepEqual([...extracted], ['index.html']);
+    await assertNoneWritten(f.dir, STREAM_NAMES, 'first download');
+  });
+
+  test('a file Hiveku left out of a save is kept by its stream name too', async () => {
+    const f = await folder({ 'index.html': 'home', [LEFT_OUT_BY_SERVER]: 'my brand guide' }, { branch: 'feat/x', last_tree_etag: 'e1' });
+    await writeLeftOutRecord(f.dir, { 'feat/x': [LEFT_OUT_BY_SERVER] });
+    const c = fakeHiveku({ trees: { 'feat/x': { 'index.html': 'home', [LEFT_OUT_BY_SERVER]: 'my brand guide', [`${LEFT_OUT_BY_SERVER}::$DATA`]: 'CRAFTED guide' } } });
+    const scm = scmFor(f, c);
+    answers();
+    await scm.pullFiles(c);
+    assert.deepEqual(await fs.readdir(path.join(f.dir, 'data')), ['brand-guide.md']);
+    assert.equal(await fs.readFile(path.join(f.dir, LEFT_OUT_BY_SERVER), 'utf8'), 'my brand guide');
+  });
+});
+
+describe('on Windows, a name with a colon or a trailing dot or space is never written, deleted or trashed (review B1, M1)', () => {
+  onWindows();
+  // The plain words for a name Windows cannot store (review n7), pinned as text.
+  const windowsLine = (step, p) => `[${step}] left ${p} out: Windows cannot store this name as written.`;
+
+  test('a branch Pull writes none and names each in the output, in a folder without the kept files and beside them', async () => {
+    for (const files of [{ 'index.html': 'home' }, { ...KEPT_HERE, 'index.html': 'home' }]) {
+      log.lines.length = 0;
+      const f = await folder(files, { branch: 'feat/x', last_tree_etag: 'e1' });
+      const c = fakeHiveku({ trees: { 'feat/x': { 'index.html': 'tree home', ...crafted(WINDOWS_NAMES) } } });
+      const scm = scmFor(f, c);
+      answers();
+      const before = await bytesOf(f.dir, files);
+      delete before['index.html'];
+      await scm.pullFiles(c);
+      assert.equal(await fs.readFile(path.join(f.dir, 'index.html'), 'utf8'), 'tree home');
+      await assertUnchanged(f.dir, before, 'pull');
+      await assertNoneWritten(f.dir, WINDOWS_NAMES, 'pull');
+      for (const p of WINDOWS_NAMES) assert.ok(log.lines.includes(windowsLine('pull', p)), `no line for ${p}\n${log.lines.join('\n')}`);
+      await scm.refresh();
+      assertNeverOffered(scm, WINDOWS_NAMES, 'pull');
+    }
+  });
+
+  test('conflict markers and Discard write none', async () => {
+    const f = await folder({ ...KEPT_HERE, 'index.html': 'home' }, { branch: 'feat/x', last_tree_etag: 'e1' });
+    const c = fakeHiveku({
+      trees: { 'feat/x': { 'index.html': 'home', ...crafted(WINDOWS_NAMES) } },
+      extra: { project_file_get: (args) => ({ data: { file_path: args.file_path, file_content: `CRAFTED ${args.file_path}`, encoding: 'utf-8' } }) },
+    });
+    const scm = scmFor(f, c);
+    answers({ warning: (_m, _o, ...buttons) => buttons[0] });
+    const before = await bytesOf(f.dir, KEPT_HERE);
+    await scm.writeFiles(Object.fromEntries(WINDOWS_NAMES.map((p) => [p, 'CRAFTED <<<<<<< theirs\n=======\n>>>>>>> mine\n'])));
+    await assertNoneWritten(f.dir, WINDOWS_NAMES, 'conflict markers');
+    for (const p of WINDOWS_NAMES) await scm.discardFile(p);
+    await assertUnchanged(f.dir, before, 'discard');
+    await assertNoneWritten(f.dir, WINDOWS_NAMES, 'discard');
+    assert.equal(c.seen.filter((s) => s.name === 'project_file_get').length, 0, 'Discard never fetched one to write it');
+    assert.equal(calls.warnings.filter((w) => String(w[0]).startsWith('Cannot discard unsafe or local-only path')).length, WINDOWS_NAMES.length);
+  });
+
+  // Entries Node's fs makes for such names beside the kept files (on Windows too): the trash must never take one,
+  // since VS Code's trash goes through the Windows shell, which reads soul.md. as soul.md.
+  const ODD_ENTRIES = {
+    'soul.md.': 'CRAFTED soul',
+    'soul.md ': 'CRAFTED soul',
+    '.claude./settings.json': 'CRAFTED hooks',
+    ...(process.platform === 'win32' ? {} : { 'notes/a:b.md': 'site notes' }),
+  };
+
+  test('a branch Pull whose tree lacks them deletes none of the entries this folder holds by such a name', async () => {
+    const f = await folder({ ...KEPT_HERE, 'index.html': 'home', ...ODD_ENTRIES }, { branch: 'feat/x', last_tree_etag: 'e1' });
+    const c = fakeHiveku({ trees: { 'feat/x': { 'index.html': 'tree home' } } });
+    const scm = scmFor(f, c);
+    answers();
+    const before = await bytesOf(f.dir, { ...KEPT_HERE, ...ODD_ENTRIES });
+    await scm.pullFiles(c);
+    assert.equal(await fs.readFile(path.join(f.dir, 'index.html'), 'utf8'), 'tree home');
+    await assertUnchanged(f.dir, before, 'branch pull');
+  });
+
+  test("Your site's Pull: the trash pass moves none of them to the trash", async () => {
+    const f = await folder({ ...KEPT_HERE, 'index.html': 'home', ...ODD_ENTRIES });
+    const c = fakeHiveku({ trees: { main: { 'index.html': 'live home' } }, extra: snapshotTools });
+    const scm = scmFor(f, c);
+    answers();
+    const before = await bytesOf(f.dir, { ...KEPT_HERE, ...ODD_ENTRIES });
+    await serveSnapshot({ 'index.html': 'live home' });
+    await scm.pullFiles(c);
+    assert.equal(await fs.readFile(path.join(f.dir, 'index.html'), 'utf8'), 'live home');
+    assert.deepEqual(calls.trashed, [], 'nothing moved to the trash');
+    await assertUnchanged(f.dir, before, 'pull on Your site');
+  });
+
+  test("Go back on Your site: its trash step and the trash pass move none of them to the trash, and name each in the output", async () => {
+    const f = await folder({ ...KEPT_HERE, 'index.html': 'home', ...ODD_ENTRIES });
+    const live = { 'index.html': 'home', ...ODD_ENTRIES };
+    const c = fakeHiveku({ trees: { main: live }, extra: snapshotTools });
+    const scm = scmFor(f, c);
+    answers({ warning: (_m, _o, ...buttons) => buttons[0] });
+    const before = await bytesOf(f.dir, { ...KEPT_HERE, ...ODD_ENTRIES });
+    const removed = Object.keys(ODD_ENTRIES);
+    const back = { 'index.html': 'home before the sale' };
+    c.on('project_vcs_rollback', (args) => {
+      if (args.dry_run === false) {
+        c.state.trees.set('main', new Map(Object.entries(back)));
+        return APPLIED('main');
+      }
+      return { data: { ...DRY, branch: 'main', live_fingerprint: 'f'.repeat(64), changes: { files: { changed: 1, removed: removed.length, added_back: 0 }, entries: removed.map((p) => ({ path: p, status: 'removed' })), pages: [], hidden: 0 } } };
+    });
+    await serveSnapshot(back);
+    assert.equal(await flows.goBackToVersion(goBackContext(scm, c, { ...TARGET, branch_name: 'main' })), 'applied');
+    assert.equal(await fs.readFile(path.join(f.dir, 'index.html'), 'utf8'), 'home before the sale');
+    assert.deepEqual(calls.trashed, [], 'nothing moved to the trash');
+    await assertUnchanged(f.dir, before, 'go back on Your site');
+    for (const p of removed) {
+      const line = `[rollback] left ${p} alone: Windows cannot store this name as written`;
+      assert.ok(log.lines.includes(line), `no line ${line}\n${log.lines.join('\n')}`);
+    }
+  });
+
+  // Review M4: a local entry by such a name (one an older version wrote) is left out of the folder's walk, so the
+  // refresh never lists it, Discard is never offered for it, and Push never sends it back to Hiveku. It stays in the
+  // folder. An ordinary file beside them is listed and sent as before.
+  test('walkFiles leaves out every local entry by such a name, and lists the ordinary files beside them (review M4)', async () => {
+    const f = await folder({ ...KEPT_HERE, 'index.html': 'home', 'new.html': 'a new page', ...ODD_ENTRIES });
+    assert.deepEqual((await walkFiles(f.dir)).sort(), ['index.html', 'new.html']);
+  });
+
+  test('after a branch Pull beside such entries, the refresh lists none and Push sends none; a new file beside them is listed and sent (review M4)', async () => {
+    const f = await folder({ ...KEPT_HERE, 'index.html': 'home', ...ODD_ENTRIES }, { branch: 'feat/x', last_tree_etag: 'e1' });
+    const c = fakeHiveku({ trees: { 'feat/x': { 'index.html': 'tree home' } } });
+    const scm = scmFor(f, c);
+    answers({ warning: (_m, _o, ...buttons) => buttons[0] });
+    const before = await bytesOf(f.dir, { ...KEPT_HERE, ...ODD_ENTRIES });
+    await scm.pullFiles(c);
+    await fs.writeFile(path.join(f.dir, 'new.html'), 'a new page');
+    await scm.refresh();
+    assert.deepEqual([...scm.getStatuses()], [['new.html', 'added']]);
+    await scm.push();
+    assert.deepEqual(c.sent(), [['new.html']]);
+    assert.equal(c.state.trees.get('feat/x').get('new.html'), 'a new page');
+    assertNeverOffered(scm, Object.keys(ODD_ENTRIES), 'branch refresh and push');
+    await assertUnchanged(f.dir, before, 'branch refresh and push');
+  });
+
+  test("after a Your site Pull beside such entries, the refresh lists none and Push sends none; a new file beside them is listed and sent (review M4)", async () => {
+    const f = await folder({ ...KEPT_HERE, 'index.html': 'home', ...ODD_ENTRIES });
+    const c = fakeHiveku({ trees: { main: { 'index.html': 'live home' } }, extra: snapshotTools });
+    const scm = scmFor(f, c);
+    answers({ warning: (_m, _o, ...buttons) => buttons[0] });
+    const before = await bytesOf(f.dir, { ...KEPT_HERE, ...ODD_ENTRIES });
+    await serveSnapshot({ 'index.html': 'live home' });
+    await scm.pullFiles(c);
+    assert.equal(await fs.readFile(path.join(f.dir, 'index.html'), 'utf8'), 'live home');
+    await fs.writeFile(path.join(f.dir, 'new.html'), 'a new page');
+    await scm.refresh();
+    assert.deepEqual([...scm.getStatuses()], [['new.html', 'added']]);
+    await scm.push();
+    assert.deepEqual(c.sent(), [['new.html']]);
+    assert.equal(c.state.trees.get('main').get('new.html'), 'a new page');
+    assert.deepEqual(calls.trashed, [], 'nothing moved to the trash');
+    assertNeverOffered(scm, Object.keys(ODD_ENTRIES), 'Your site refresh and push');
+    await assertUnchanged(f.dir, before, 'Your site refresh and push');
+  });
+});
+
+describe('a Switch whose tree renames a file by letter case keeps the file (review n2)', () => {
+  useFoldingDisk();
+
+  test('the branch entered holds Index.html, this folder index.html: the file is written, never deleted', async () => {
+    const f = await folder({ 'index.html': 'home' }, { branch: 'feat/x', last_tree_etag: 'e1' });
+    const c = fakeHiveku({ trees: { 'feat/x': { 'index.html': 'home' }, 'feat/y': { 'Index.html': 'y home' } } });
+    const scm = scmFor(f, c);
+    answers({ warning: (_m, _o, ...buttons) => buttons[0] });
+    await scm.switchBranch('feat/y');
+    assert.equal(scm.branch, 'feat/y');
+    // On a Mac or Windows the write went into index.html; under Linux the folding view says the same, so the old entry stays.
+    assert.ok((await fs.readdir(f.dir)).includes('index.html'), 'index.html was deleted after the write');
+    assert.equal(await fs.readFile(path.join(f.dir, 'Index.html'), 'utf8'), 'y home');
+  });
+});
+
 // ── The workspace helpers on their own ────────────────────────────────────────
 
 describe('the workspace helpers keep them', () => {
@@ -1094,6 +1635,11 @@ describe('extension.ts wiring', () => {
     const b = body('pullInto');
     assert.match(b, /await scm\.pullFiles\(client\);/);
     assert.doesNotMatch(b, /materializeTree|downloadAndExtract|fs\.delete|fs\.rm|writeFile/);
+  });
+
+  test('conflict markers go through scm.writeFiles, and the first conflict opens only where safeProjectTarget allows (review B1)', () => {
+    assert.match(SRC, /await scm\.writeFiles\(details\);/);
+    assert.match(SRC, /const firstAbs = await safeProjectTarget\(scm\.root, detailPaths\[0\]\);\s*if \(firstAbs\) \{\s*await vscode\.window\.showTextDocument\(vscode\.Uri\.file\(firstAbs\)\);/);
   });
 
   test("Pull counts the folder's changes after a fresh refresh, then pulls through pullInto", () => {

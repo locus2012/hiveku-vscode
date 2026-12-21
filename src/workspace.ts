@@ -5,10 +5,18 @@
  */
 
 import * as crypto from 'crypto';
-import { readdirSync } from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { PINNED_BUILDER_COMMIT, isServerManagedFile } from './serverManaged';
+import { DiskProbe, UNKNOWN_ON_DISK, foldName, windowsCannotStore } from './diskNames';
+import {
+  PINNED_BUILDER_COMMIT,
+  SERVER_MANAGED_PATHS,
+  SERVER_MANAGED_PREFIXES,
+  isServerManagedFile,
+  normalizeServerManagedPath,
+} from './serverManaged';
+
+export { DiskProbe, UNKNOWN_ON_DISK } from './diskNames';
 
 export const PROJECT_FILE = path.join('.hiveku', 'project.json');
 const MAX_LINK_BYTES = 256 * 1024;
@@ -62,9 +70,49 @@ function isEnvSecretSegment(lower: string): boolean {
   return !SAFE_ENV_SUFFIXES.some((suffix) => lower.endsWith(suffix));
 }
 
+/**
+ * Names are compared folded (diskNames.ts foldName: case and look-alike
+ * characters), the way a Mac folder may read them, so `.mcp.jſon` (a long s)
+ * or `AGENTſ.md` is the local file it reads as. That holds even before the
+ * local file exists: on a Mac, a `.mcp.jſon` written first is what an AI tool
+ * opens later as `.mcp.json` (VE-A58).
+ */
 function isIgnoredSegment(segment: string): boolean {
-  const lower = segment.toLowerCase();
-  return IGNORE_DIRS.has(lower) || isEnvSecretSegment(lower);
+  const folded = foldName(segment);
+  return IGNORE_DIRS.has(folded) || isEnvSecretSegment(folded);
+}
+
+// Hiveku's own files, by segment, for the look-alike rule below.
+const SERVER_MANAGED_TEMPLATES: ReadonlyArray<{ segments: string[]; prefix: boolean }> = [
+  ...[...SERVER_MANAGED_PATHS].map((p) => ({ segments: p.split('/'), prefix: false })),
+  ...SERVER_MANAGED_PREFIXES.map((p) => ({ segments: p.replace(/\/+$/, '').split('/'), prefix: true })),
+];
+
+const asciiLower = (s: string): string => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+
+/**
+ * A path that reads as one of Hiveku's own files only through look-alike
+ * characters (foldName: ſoul.md, .claude/ſkills/x, a fullwidth SOUL.md),
+ * where letter case (A to Z) alone would not make it one. Letter case alone
+ * keeps a site file a site file (SOUL.md, Data/Marketing/x: the builder's
+ * rule), and the disk probe keeps those apart from a kept file present here.
+ * A look-alike is never a person's file name, so it is kept like Hiveku's
+ * own, wherever it is and whatever the disk does; the builder refuses it too.
+ */
+export function isServerManagedLookAlike(rel: string): boolean {
+  if (typeof rel !== 'string') return false;
+  const normalized = normalizeServerManagedPath(rel);
+  if (normalized === null || !normalized) return false;
+  const segs = normalized.split('/');
+  return SERVER_MANAGED_TEMPLATES.some(({ segments, prefix }) => {
+    if (prefix ? segs.length <= segments.length : segs.length !== segments.length) return false;
+    let lookAlike = false;
+    for (let i = 0; i < segments.length; i++) {
+      if (foldName(segs[i]) !== segments[i]) return false;
+      if (asciiLower(segs[i]) !== segments[i]) lookAlike = true;
+    }
+    return lookAlike;
+  });
 }
 
 export interface ProjectLink {
@@ -89,25 +137,57 @@ export function sha256(buf: Buffer | string): string {
 }
 
 /**
+ * `rel` with each segment cut at its first `:`, or null when that changes
+ * nothing. Windows (NTFS) reads `name:stream:type` as a stream of `name`, and
+ * opens some stream names as `name` itself, file or folder. A segment that
+ * starts with `:` names no file and is kept whole. Only for the keep rules
+ * (isIgnoredPath, isKeptPath): a name with a colon that is not kept this way,
+ * such as `notes/a:b.md`, is a site file and syncs as itself on a Mac or Linux.
+ */
+export function beforeStreams(rel: string): string | null {
+  if (typeof rel !== 'string' || !rel.includes(':')) return null;
+  const cut = rel
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((seg) => {
+      const colon = seg.indexOf(':');
+      return colon > 0 ? seg.slice(0, colon) : seg;
+    })
+    .join('/');
+  return cut === rel ? null : cut;
+}
+
+/**
  * True for a project path walkFiles never sees: a skipped segment anywhere in
  * the path (case-insensitive), a secret `.env*` file anywhere, a Desktop /
  * Gemini computer-local root file (`AGENTS.md`, `skills/system/run-workflow/SKILL.md`),
  * or one of Hiveku's own files (serverManaged.ts: the builder's list and
- * spelling rule, case kept as sent). A remote file matching this is never sent
- * as a deletion, and no download writes over or deletes a local one.
+ * spelling rule, case kept as sent) or a look-alike of one
+ * (isServerManagedLookAlike). Names are compared folded (foldName), so a
+ * look-alike of a local file counts as that file, and so does a path whose
+ * segments, cut at their first `:` (beforeStreams), name one, on every
+ * platform. A remote file matching this is never sent as a deletion, and no
+ * download writes over or deletes a local one.
  */
 export function isIgnoredPath(rel: string): boolean {
+  if (isIgnoredAsNamed(rel)) return true;
+  const cut = beforeStreams(rel);
+  return cut !== null && isIgnoredAsNamed(cut);
+}
+
+/** isIgnoredPath for the path as named, without the cut at `:`. */
+function isIgnoredAsNamed(rel: string): boolean {
   // VE-A46: Hiveku never keeps its own files as a site's code, so this folder keeps them for itself.
-  if (isServerManagedFile(rel)) return true;
+  if (isServerManagedFile(rel) || isServerManagedLookAlike(rel)) return true;
   const clean = rel.replace(/\\/g, '/').replace(/^\/+/, '');
   if (!clean) return false;
   const segments = clean.split('/').filter(Boolean);
   if (segments.length === 0) return false;
-  if (ROOT_ONLY_IGNORE_DIRS.has(segments[0].toLowerCase())) return true;
+  if (ROOT_ONLY_IGNORE_DIRS.has(foldName(segments[0]))) return true;
   if (segments.some((segment) => isIgnoredSegment(segment))) return true;
-  const lowerRel = segments.map((s) => s.toLowerCase()).join('/');
-  if (segments.length === 1 && ROOT_LOCAL_FILES.has(lowerRel)) return true;
-  if (lowerRel === GEMINI_SKILL_PATH) return true;
+  const foldedRel = segments.map((s) => foldName(s)).join('/');
+  if (segments.length === 1 && ROOT_LOCAL_FILES.has(foldedRel)) return true;
+  if (foldedRel === GEMINI_SKILL_PATH) return true;
   return false;
 }
 
@@ -205,107 +285,102 @@ export async function rememberLeftOut(root: string, branch: string, paths: reado
   }
 }
 
-/** A path this folder keeps for itself: never synced either way (isIgnoredPath), or one Hiveku left out of a save. */
+/**
+ * A path this folder keeps for itself: never synced either way (isIgnoredPath), or one Hiveku left out of a save,
+ * named as such or once its segments are cut at their first `:` (beforeStreams).
+ */
 export function isKeptPath(rel: string, leftOut: ReadonlySet<string>): boolean {
-  return isIgnoredPath(rel) || leftOut.has(rel);
+  if (isIgnoredPath(rel) || leftOut.has(rel)) return true;
+  const cut = beforeStreams(rel);
+  return cut !== null && leftOut.has(cut);
 }
 
-// ── Letter case ───────────────────────────────────────────────────────────────
+// ── What the disk opens: ask it (VE-A58) ──────────────────────────────────────
 //
-// On a Mac or Windows a folder does not tell SOUL.md and soul.md apart:
-// writing SOUL.md opens the soul.md already there and replaces its bytes (the
-// name on disk stays soul.md), and a walk reports only soul.md. SOUL.md is a
-// site file (serverManaged.ts keeps case), so without this a branch tree or
-// snapshot holding SOUL.md would replace Hiveku's soul.md, and SOUL.md would
-// then show as deleted and be deleted from Hiveku by the next Save a version.
-// So on such a folder, a path the disk would store under a kept path (a kept
-// file, or a file inside a kept folder such as data/marketing/, matched
-// ignoring case) counts as kept too: neither copy is written, deleted, moved
-// to the trash, listed as a change or sent as a deletion.
-//
-// Decided by platform, as the extension already decides it elsewhere
-// (scm.ts, accountBinding.ts, offboarding.ts): the default disks of a Mac
-// (APFS) and Windows (NTFS) ignore case, and Linux's do not. Probing a folder
-// would need a second spelling of a name to try, and gives a wrong answer
-// where both spellings exist. On the rare case-sensitive Mac volume the only
-// cost is that a site file whose name differs from a kept file present here
-// only in case is left as it is, never written or deleted. `caseFolding.on`
-// is exported so tests can turn it on under Linux.
-export const caseFolding = { on: process.platform === 'darwin' || process.platform === 'win32' };
+// A folder can open one file under more than one name: SOUL.md or ſoul.md
+// (a long s) opens soul.md on a Mac, and CLAUDE~1/settings.json opens
+// .claude/settings.json on a Windows volume that makes 8.3 short names. Such
+// a name is a site file to Hiveku, so without this a branch tree or snapshot
+// holding one would replace a file this folder keeps (Hiveku's own files, the
+// local AI and tool settings, a file Hiveku left out of a save), and the
+// crafted name would then show as deleted and be deleted from Hiveku by the
+// next Save a version. So before any write, replace, delete or trash, the
+// extension asks the disk which entry a path opens (diskNames.ts DiskProbe)
+// and keeps the path when that entry is kept: neither name is written,
+// deleted, moved to the trash, listed as a change or sent as a deletion.
+// Asking the disk, never the platform, answers right on a Mac volume that
+// keeps case and on a Linux folder that ignores it. Where the disk cannot say
+// (ino 0), the path is kept too, and so, on Windows, is a name Windows cannot
+// store as written: a segment with a `:`, or one ending in a dot or a space
+// (diskNames.ts).
 
-const lowerLeftOut = new WeakMap<ReadonlySet<string>, Set<string>>();
-
-/** Only a path whose lowercase is a kept name can be stored under one: a cheap test before reading the folder. */
-function mayLandOnKept(lower: string, leftOut: ReadonlySet<string>): boolean {
-  if (isServerManagedFile(lower)) return true;
-  if (leftOut.size === 0) return false;
-  let lowered = lowerLeftOut.get(leftOut);
-  if (!lowered) {
-    lowered = new Set([...leftOut].map((p) => p.toLowerCase()));
-    lowerLeftOut.set(leftOut, lowered);
-  }
-  return lowered.has(lower);
+/** A path checked as every write is: relative, '/'-separated, no NUL, backslash, empty, `.` or `..` segment. */
+function isPlainRelative(rel: string): boolean {
+  if (typeof rel !== 'string' || !rel || rel.includes('\0') || rel.includes('\\') || path.isAbsolute(rel)) return false;
+  return !rel.split('/').some((s) => !s || s === '.' || s === '..');
 }
 
 /**
- * On a folder that ignores letter case (`fold`): the kept path the disk would
- * store `rel` under, when that differs from `rel` (SOUL.md while soul.md is
- * here: soul.md). Each segment is matched with the folder's own entries,
- * exactly first, then ignoring case. null when `rel` is kept itself, when it
- * would be stored under its own name, or when what it lands on is not kept.
- * Synchronous, because the snapshot's extract filter is.
+ * The kept path the disk opens for `rel`, when that is not `rel` itself
+ * (SOUL.md while soul.md is here: soul.md; CLAUDE~1/settings.json on an
+ * 8.3 volume: .claude/settings.json); UNKNOWN_ON_DISK when the disk cannot
+ * say which entry `rel` opens. null when `rel` is kept by its own name
+ * (isKeptPath), when the disk opens it as itself or as a file that is not
+ * kept, and for a path that is not plain. Synchronous, because the
+ * snapshot's extract filter is. Pass one `probe` per operation.
  */
 export function keptPathOnDisk(
   root: string,
   rel: string,
   leftOut: ReadonlySet<string>,
-  fold: boolean = caseFolding.on,
+  probe: DiskProbe = new DiskProbe(root),
 ): string | null {
-  if (!fold || typeof rel !== 'string' || !rel || rel.includes('\0') || rel.includes('\\') || path.isAbsolute(rel)) {
-    return null;
-  }
-  const segments = rel.split('/');
-  if (segments.some((s) => !s || s === '.' || s === '..')) return null;
-  if (isKeptPath(rel, leftOut) || !mayLandOnKept(rel.toLowerCase(), leftOut)) return null;
-  let dir = path.resolve(root);
-  const onDisk: string[] = [];
-  for (const seg of segments) {
-    let names: string[] = [];
-    try {
-      names = readdirSync(dir);
-    } catch {
-      /* not there yet: the rest is stored as given */
-    }
-    const lower = seg.toLowerCase();
-    const name = names.includes(seg) ? seg : (names.find((n) => n.toLowerCase() === lower) ?? seg);
-    onDisk.push(name);
-    dir = path.join(dir, name);
-  }
-  const stored = onDisk.join('/');
-  return stored !== rel && isKeptPath(stored, leftOut) ? stored : null;
+  if (!isPlainRelative(rel) || isKeptPath(rel, leftOut)) return null;
+  const onDisk = probe.onDisk(rel);
+  if (onDisk === UNKNOWN_ON_DISK) return UNKNOWN_ON_DISK;
+  return onDisk !== rel && isKeptPath(onDisk, leftOut) ? onDisk : null;
 }
 
-/** isKeptPath, plus (on a folder that ignores letter case) a path the disk would store under a kept one. */
-export function isKeptHere(root: string, rel: string, leftOut: ReadonlySet<string>): boolean {
-  return isKeptPath(rel, leftOut) || keptPathOnDisk(root, rel, leftOut) !== null;
+/** isKeptPath, plus a path the disk opens as a kept one, or cannot say (keptPathOnDisk). */
+export function isKeptHere(root: string, rel: string, leftOut: ReadonlySet<string>, probe?: DiskProbe): boolean {
+  return isKeptPath(rel, leftOut) || keptPathOnDisk(root, rel, leftOut, probe) !== null;
+}
+
+/** landingWords for a path `rel` with a segment Windows cannot store as written (diskNames.ts windowsCannotStore). */
+export const WINDOWS_NAME_WORDS = 'Windows cannot store this name as written';
+
+/**
+ * The words for why a path was left out or left alone: the kept path it would have gone to; or, when the disk
+ * cannot place it, on Windows for `rel` with a segment Windows cannot store as written, WINDOWS_NAME_WORDS, and
+ * otherwise that this computer could not say which file it opens.
+ */
+export function landingWords(keptOnDisk: string, rel?: string): string {
+  if (keptOnDisk !== UNKNOWN_ON_DISK) return `this computer would store it as ${keptOnDisk}, which this folder keeps`;
+  if (rel !== undefined && rel.split('/').some((seg) => windowsCannotStore(seg))) return WINDOWS_NAME_WORDS;
+  return 'this computer opens it under another name it could not identify, so it counts as one this folder keeps';
 }
 
 /**
  * Resolve `rel` strictly inside `root`, refusing traversal, absolute paths,
  * NUL/backslashes, ignored/local-only paths (Hiveku's own files among them),
  * paths Hiveku left out of a save (`leftOut`, read from the folder when not
- * given), a path the disk would store under one of those (letter case,
- * keptPathOnDisk), and existing symlinks along the path. Returns the absolute
- * path or `null` when unsafe.
+ * given), a path the disk opens as one of those or cannot place
+ * (keptPathOnDisk), and existing symlinks along the path. Returns the
+ * absolute path or `null` when unsafe.
  */
-export async function safeProjectTarget(root: string, rel: string, leftOut?: ReadonlySet<string>): Promise<string | null> {
+export async function safeProjectTarget(
+  root: string,
+  rel: string,
+  leftOut?: ReadonlySet<string>,
+  probe?: DiskProbe,
+): Promise<string | null> {
   if (typeof rel !== 'string' || !rel || rel.includes('\0') || rel.includes('\\') || path.isAbsolute(rel)) {
     return null;
   }
   const clean = rel.replace(/^\/+/, '');
   const segments = clean.split('/');
   if (segments.length === 0 || segments.some((s) => !s || s === '.' || s === '..')) return null;
-  if (isKeptHere(root, clean, leftOut ?? (await readLeftOut(root)))) return null;
+  if (isKeptHere(root, clean, leftOut ?? (await readLeftOut(root)), probe)) return null;
 
   const base = path.resolve(root);
   const abs = path.resolve(base, clean);
@@ -327,10 +402,11 @@ export async function safeProjectTarget(root: string, rel: string, leftOut?: Rea
 
 /**
  * Recursively list project-relative POSIX paths under `root`, skipping
- * ignored/local-only files, Hiveku's own files, and files Hiveku left out of
- * a save (`leftOut`; by default readLeftOut for the folder's branch): the
- * change set, every push and version, and the deletions a re-download makes
- * all start from this list.
+ * ignored/local-only files, Hiveku's own files, files Hiveku left out of
+ * a save (`leftOut`; by default readLeftOut for the folder's branch), and, on
+ * Windows, an entry (file or folder) by a name Windows cannot store as written
+ * (diskNames.ts windowsCannotStore): the change set, every push and version,
+ * and the deletions a re-download makes all start from this list.
  */
 export async function walkFiles(root: string, leftOut?: ReadonlySet<string>): Promise<string[]> {
   const out: string[] = [];
@@ -344,6 +420,10 @@ export async function walkFiles(root: string, leftOut?: ReadonlySet<string>): Pr
     }
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue;
+      // On Windows, an entry by a name Windows cannot store as written (soul.md. or .claude./, as an older version
+      // could write): the shell reads it as another file, so it is never listed, sent, deleted or trashed. It stays
+      // in the folder. A remote copy of such a name is kept from the Deleted list and Push's deletions (isKeptHere).
+      if (windowsCannotStore(entry.name)) continue;
       if (isIgnoredSegment(entry.name)) continue;
       const full = path.join(dir, entry.name);
       const rel = path.relative(root, full).split(path.sep).join('/');
@@ -438,8 +518,9 @@ export function isSnapshotAssetPath(filePath: string): boolean {
  * Hiveku's own files or ones it left out of a save (`opts.keep`; by default
  * readLeftOut for the folder's branch): a tree that holds an old copy of one
  * does not replace this folder's, and a tree without one does not delete it.
- * Returns the tree paths it left unwritten because the disk would store them
- * under one of those (letter case, keptPathOnDisk), each with that kept path.
+ * Returns the tree paths it left unwritten because the disk opens them as one
+ * of those, or cannot say which file they open (keptPathOnDisk), each with
+ * that kept path (or UNKNOWN_ON_DISK).
  */
 export async function materializeTree(
   root: string,
@@ -448,23 +529,31 @@ export async function materializeTree(
 ): Promise<Array<{ path: string; keptOnDisk: string }>> {
   const want = new Set<string>();
   const keep = opts.keep ?? (await readLeftOut(root));
+  const probe = new DiskProbe(root);
   const caseTwins: Array<{ path: string; keptOnDisk: string }> = [];
   for (const f of files) {
     const clean = typeof f.path === 'string' ? f.path.replace(/^\/+/, '') : '';
-    const keptOnDisk = keptPathOnDisk(root, clean, keep);
+    const keptOnDisk = keptPathOnDisk(root, clean, keep, probe);
     if (keptOnDisk) {
       caseTwins.push({ path: clean, keptOnDisk });
       continue;
     }
-    const abs = await safeProjectTarget(root, f.path, keep);
+    const abs = await safeProjectTarget(root, f.path, keep, probe);
     if (!abs) continue;
     want.add(clean);
+    // The name the disk holds this file under (index.html for a tree's Index.html on a Mac or Windows): the
+    // deletion pass below reads names from the disk, so a tree that renames a file by letter case keeps it.
+    const onDisk = probe.onDisk(clean);
+    if (onDisk !== UNKNOWN_ON_DISK) want.add(onDisk);
     await fs.mkdir(path.dirname(abs), { recursive: true });
     const buf = f.encoding === 'base64' ? Buffer.from(f.content, 'base64') : Buffer.from(f.content, 'utf8');
     await fs.writeFile(abs, buf);
   }
   for (const rel of await walkFiles(root, keep)) {
-    if (!want.has(rel)) {
+    // A local name the disk cannot place is never deleted: the disk cannot say which file the delete would take
+    // (on Windows, a name ending in a dot or a space, which an older version may have written). walkFiles already
+    // leaves such a Windows name out; this is the second check.
+    if (!want.has(rel) && probe.onDisk(rel) !== UNKNOWN_ON_DISK) {
       await fs.rm(path.join(root, rel), { force: true }).catch(() => undefined);
     }
   }
