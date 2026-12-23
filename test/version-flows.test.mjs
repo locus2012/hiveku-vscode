@@ -419,14 +419,14 @@ describe('D4: going back to a version', () => {
     assert.deepEqual(order, ['dry']);
   });
 
-  test('the prompt says what happens to each kind of local change: the trash on Your site, gone for good on a branch', async () => {
+  test('the prompt says local changes are lost, and where a file goes: the trash on Your site, gone for good on a branch', async () => {
     const order = [];
     let detail;
     answers({ pick: (i) => i[0], warning: (_m, o) => { detail = o.detail; return undefined; } });
     const c = client(NEW_TOOLS, rollbackAnswers(order));
     await flows.goBackToVersion(ctx(c, order, 'main', { local: { modified: 2, added: 1, deleted: 1 } }));
     assert.ok(
-      detail.endsWith("\n4 local changes in this folder: 2 edited files are replaced with Hiveku's copy, 1 file that is only here goes to the trash and 1 file you deleted comes back. Push or save a version first to keep them."),
+      detail.endsWith('\n4 local changes in this folder are lost: the folder becomes a copy of that version, and a new or edited file that is not in it goes to the trash. Push or save a version first to keep them.'),
       detail,
     );
     const onBranch = client(NEW_TOOLS, {
@@ -435,7 +435,7 @@ describe('D4: going back to a version', () => {
       project_vcs_history: { data: [{ id: 'b1', branch_name: 'feat/x', message: 'First try', created_at: '2026-09-24T10:00:00Z' }] },
     });
     await flows.goBackToVersion(ctx(onBranch, order, 'feat/x', { local: { added: 2 } }));
-    assert.ok(detail.endsWith('\n2 local changes in this folder: 2 files that are only here are deleted for good. Push or save a version first to keep them.'), detail);
+    assert.ok(detail.endsWith('\n2 local changes in this folder are lost: the folder becomes a copy of that version, and a new or edited file that is not in it is deleted for good. Push or save a version first to keep them.'), detail);
     await flows.goBackToVersion(ctx(c, order));
     assert.doesNotMatch(detail, /local change/, 'nothing is said when there are none');
   });
@@ -447,7 +447,7 @@ describe('D4: going back to a version', () => {
     log.lines.length = 0;
     await flows.goBackToVersion(ctx(client(NEW_TOOLS, rollbackAnswers(order)), order, 'main', { local: new Error('The server did not answer') }));
     assert.ok(
-      detail.endsWith("\nThe local changes in this folder could not be counted. Any file you edited is replaced with Hiveku's copy, and any file that is only here goes to the trash. Push or save a version first to keep them."),
+      detail.endsWith('\nThe local changes in this folder could not be counted. Any there are will be lost: the folder becomes a copy of that version, and a new or edited file that is not in it goes to the trash. Push or save a version first to keep them.'),
       detail,
     );
     assert.ok(log.lines.includes('[rollback] local changes could not be counted: The server did not answer'), log.lines.join('\n'));
@@ -460,7 +460,10 @@ describe('D4: going back to a version', () => {
     assert.equal(await flows.goBackToVersion(ctx(c, order, 'main', { local: new Error('offline') })), 'noop');
     assert.deepEqual(order, ['dry'], 'nothing is downloaded without a yes');
     assert.equal(calls.infos[0][0], 'Your site (main) already matches "Before the sale" on Hiveku, but the local changes in this folder could not be counted. Re-download it?');
-    assert.match(calls.infos[0][1].detail, /^The local changes in this folder could not be counted\./);
+    assert.equal(
+      calls.infos[0][1].detail,
+      "The local changes in this folder could not be counted. Any file you edited is replaced with Hiveku's copy, and any file that is only here goes to the trash. Push or save a version first to keep them.",
+    );
   });
 
   test('already there on Hiveku and here: nothing to change', async () => {
@@ -622,6 +625,7 @@ describe('D4: going back to a version', () => {
     assert.equal(await flows.goBackToVersion(ctx(c, order, 'main', { local: { modified: 3 } })), 'noop');
     assert.deepEqual(order, ['dry', 'pull', 'refresh']);
     assert.match(calls.infos[0][0], /already matches "Before the sale" on Hiveku, but this folder has 3 local changes/);
+    assert.equal(calls.infos[0][1].detail, "3 local changes in this folder: 3 edited files are replaced with Hiveku's copy. Push or save a version first to keep them.", 'the version is what Hiveku has now, so each kind has its end');
   });
 
   test('the AI still working stops at the preview', async () => {

@@ -64,6 +64,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import * as tar from 'tar';
 import { vscodeStub, calls, config, resetCalls } from './helpers/vscode-stub.mjs';
 import { loadOut } from './helpers/load.mjs';
@@ -90,6 +91,7 @@ const {
 const { DiskProbe, diskProbe, realProbeFs } = loadOut('diskNames');
 const { downloadAndExtract } = loadOut('download');
 const { HivekuScm } = loadOut('scm');
+const { localChangesLine } = loadOut('versions');
 const flows = loadOut('versionFlows');
 
 /**
@@ -446,7 +448,10 @@ async function serveSnapshot(files) {
   const archive = path.join(stage, '..', `${path.basename(stage)}.tar.gz`);
   dirs.push(archive);
   await tar.c({ gzip: true, file: archive, cwd: stage, portable: true }, Object.keys(files));
-  const bytes = await fs.readFile(archive);
+  serveArchive(await fs.readFile(archive));
+}
+
+function serveArchive(bytes) {
   globalThis.fetch = async () => new Response(bytes, { status: 200, headers: { 'content-type': 'application/gzip' } });
 }
 
@@ -638,7 +643,7 @@ describe('a branch folder that holds Hiveku\'s own files', () => {
 
     await scm.switchBranch('feat/y');
     assert.equal(calls.warnings.length, 1);
-    assert.equal(calls.warnings[0][1].detail, '1 local change in this folder: 1 file that is only here is deleted for good. Push or save a version first to keep it.');
+    assert.equal(calls.warnings[0][1].detail, '1 local change in this folder is lost: the folder becomes a copy of that branch, and a new or edited file that is not in it is deleted for good. Push or save a version first to keep it.');
     assert.equal(scm.branch, 'feat/y');
     // feat/y's tree holds a stale data/brand-guide.md: the switch keeps what feat/x left out as well.
     await assertUnchanged(f.dir, before, 'switch');
@@ -761,7 +766,7 @@ describe('a branch folder that holds Hiveku\'s own files', () => {
     });
 
     assert.equal(await flows.goBackToVersion(goBackContext(scm, c)), 'applied');
-    assert.match(modal.opts.detail, /1 local change in this folder: 1 file that is only here is deleted for good\./, 'the prompt counts scratch.txt only');
+    assert.match(modal.opts.detail, /1 local change in this folder is lost: the folder becomes a copy of that version, and a new or edited file that is not in it is deleted for good\./, 'the prompt counts scratch.txt only');
     await assertUnchanged(f.dir, before, 'go back');
     assert.equal(await fs.readFile(path.join(f.dir, 'index.html'), 'utf8'), 'home before the sale');
     await assert.rejects(fs.access(path.join(f.dir, 'src/app/page.tsx')));
@@ -915,15 +920,25 @@ describe('what the prompt says happens to this folder\'s own changes is what the
   const ON_HIVEKU = { 'index.html': 'live home', 'gone.txt': 'deleted here' };
   const COUNTED = { modified: 1, added: 1, deleted: 1 };
   const names = async (dir) => (await fs.readdir(dir)).filter((n) => n !== '.hiveku').sort();
+  const BY_KIND = (gone) => `3 local changes in this folder: 1 edited file is replaced with Hiveku's copy, 1 file that is only here ${gone} and 1 file you deleted comes back. Push or save a version first to keep them.`;
+  const NOT_TEXT = ' Pictures and other files that are not text are not counted: copy any you changed somewhere else first.';
+  const LOST = (what) =>
+    `3 local changes in this folder are lost: the folder becomes a copy of that ${what}, and a new or edited file that is not in it is deleted for good. Push or save a version first to keep them.`;
 
   async function pulled(scm, c, f) {
+    const onMain = scm.branch === 'main';
     await scm.refresh();
-    assert.deepEqual(scm.localChanges(), COUNTED);
+    assert.deepEqual(scm.localChanges(), { ...COUNTED, ...(onMain ? { textOnly: true } : {}) });
+    assert.equal(
+      localChangesLine(scm.localChanges(), onMain ? 'trash' : 'delete', 'latest'),
+      onMain ? BY_KIND('goes to the trash') + NOT_TEXT : BY_KIND('is deleted for good'),
+      "Pull's question",
+    );
     await scm.pullFiles(c);
     assert.equal(await fs.readFile(path.join(f.dir, 'index.html'), 'utf8'), 'live home', 'the edited file is replaced');
     assert.equal(await fs.readFile(path.join(f.dir, 'gone.txt'), 'utf8'), 'deleted here', 'the deleted file comes back');
     await scm.refresh();
-    assert.deepEqual(scm.localChanges(), { modified: 0, added: 0, deleted: 0 });
+    assert.equal(localChangesLine(scm.localChanges(), 'trash', 'latest'), '', 'no question the second time');
   }
 
   test('Your site: the file that is only here goes to the trash', async () => {
@@ -948,12 +963,61 @@ describe('what the prompt says happens to this folder\'s own changes is what the
     const scm = scmFor(f, c);
     answers({ warning: (_m, _o, ...buttons) => buttons[0] });
     await scm.switchBranch('main');
-    assert.equal(
-      calls.warnings[0][1].detail,
-      "3 local changes in this folder: 1 edited file is replaced with Hiveku's copy, 1 file that is only here is deleted for good and 1 file you deleted comes back. Push or save a version first to keep them.",
-    );
+    assert.equal(calls.warnings[0][1].detail, LOST('branch'));
     assert.deepEqual(await names(f.dir), ['gone.txt', 'index.html']);
     assert.deepEqual(trashedIn(f.dir), []);
+  });
+
+  // The counts are against the branch being left. The other branch lacks the edited file and the deleted one, and has a
+  // file by the new one's name, so "replaced", "deleted" and "comes back" would each be said of the wrong file.
+  test('Switch to a branch with other files: what the question says holds for each kind', async () => {
+    const f = await folder({ 'edited.html': 'edited here', 'about.md': 'only here' }, { branch: 'feat/x', last_tree_etag: 'e1' });
+    const c = fakeHiveku({ trees: { 'feat/x': { 'edited.html': 'as saved', 'gone.txt': 'deleted here' }, 'feat/y': { 'about.md': "feat/y's own" } } });
+    const scm = scmFor(f, c);
+    answers({ warning: (_m, _o, ...buttons) => buttons[0] });
+    await scm.switchBranch('feat/y');
+    assert.equal(calls.warnings[0][1].detail, LOST('branch'));
+    assert.deepEqual(await names(f.dir), ['about.md']);
+    assert.equal(await fs.readFile(path.join(f.dir, 'about.md'), 'utf8'), "feat/y's own");
+    assert.deepEqual(trashedIn(f.dir), []);
+  });
+
+  test('Switch away from Your site: only text files were counted, and the question says so', async () => {
+    const f = await folder({ 'index.html': 'edited here' });
+    const c = fakeHiveku({ trees: { main: { 'index.html': 'live home' }, 'feat/x': { 'index.html': 'x home' } } });
+    const scm = scmFor(f, c);
+    answers({ warning: undefined });
+    await scm.switchBranch('feat/x');
+    assert.ok(calls.warnings[0][1].detail.endsWith(`Push or save a version first to keep it.${NOT_TEXT}`), calls.warnings[0][1].detail);
+    assert.equal(scm.branch, 'main');
+  });
+
+  // An SVG is text, so Changes lists it. The download without assets holds none, and leaves this folder's as they are.
+  test('with hiveku.includeAssetsOnDownload off, Your site leaves the pictures alone and the question does not count them', async () => {
+    const ON_MAIN = { 'index.html': 'live home', 'logo.svg': '<svg/>', 'gone.svg': '<svg/>' };
+    const f = await folder({ 'index.html': 'edited here', 'logo.svg': '<svg>edited here</svg>', 'new.svg': '<svg>only here</svg>' });
+    const c = fakeHiveku({ trees: { main: ON_MAIN, 'feat/x': ON_MAIN }, extra: snapshotTools });
+    const scm = scmFor(f, c);
+    await scm.refresh();
+    assert.deepEqual(scm.localChanges(), { modified: 2, added: 1, deleted: 1, textOnly: true }, 'on, as it is unless changed');
+    config.set('includeAssetsOnDownload', false);
+    assert.deepEqual(scm.localChanges(), { modified: 1, added: 0, deleted: 0, textOnly: true });
+    assert.deepEqual(scm.localChanges(true), { modified: 2, added: 1, deleted: 1, textOnly: true }, 'a Switch writes them all');
+    await serveSnapshot({ 'index.html': 'live home' });
+    await scm.pullFiles(c);
+    assert.deepEqual(await names(f.dir), ['index.html', 'logo.svg', 'new.svg']);
+    assert.equal(await fs.readFile(path.join(f.dir, 'logo.svg'), 'utf8'), '<svg>edited here</svg>');
+    assert.deepEqual(trashedIn(f.dir), []);
+    await scm.refresh();
+    assert.equal(localChangesLine(scm.localChanges(), 'trash', 'latest'), '', 'nothing a Pull would write over');
+    answers({ warning: undefined });
+    await scm.switchBranch('feat/x');
+    assert.match(calls.warnings[0][1].detail, /^3 local changes in this folder are lost/, 'and a Switch asks');
+
+    const branch = await folder({ 'logo.svg': '<svg>edited here</svg>' }, { branch: 'feat/x', last_tree_etag: 'e1' });
+    const onBranch = scmFor(branch, c);
+    await onBranch.refresh();
+    assert.equal(onBranch.localChanges().modified, 1, "a branch's download holds them");
   });
 });
 
@@ -1677,13 +1741,57 @@ describe('a Switch or a Pull whose tree renames a file by letter case keeps the 
     ['a name Hiveku has too: this disk can hold only one of the two', { 'index.html': 'x' }, ['Index.html', 'index.html'], ['index.html']],
     ["two of Hiveku's names for one file", { 'index.html': 'x' }, ['Index.html', 'INDEX.html'], ['index.html']],
     ["one of Hiveku's own files", { 'soul.md': 'mine' }, ['SOUL.md'], ['soul.md']],
-    ['a folder above a file Hiveku left out of a save', { 'data/brand-guide.md': 'mine', 'data/plan.md': 'x' }, ['Data/plan.md'], ['data', 'data/brand-guide.md', 'data/plan.md']],
+    ['a folder above a file Hiveku left out of a save', { 'docs/brand-guide.md': 'mine', 'docs/plan.md': 'x' }, ['Docs/plan.md'], ['docs', 'docs/brand-guide.md', 'docs/plan.md']],
+    ["the folder above Hiveku's own data/marketing/", { 'data/marketing/brand.json': 'mine', 'data/plan.md': 'x' }, ['Data/plan.md'], ['data', 'data/marketing', 'data/marketing/brand.json', 'data/plan.md']],
+    [
+      "Hiveku's own data/marketing/ itself, beside a page that takes its name",
+      { 'data/marketing/brand.json': 'mine', 'index.html': 'x' },
+      ['data/Marketing/x.md', 'Index.html'],
+      ['Index.html', 'data', 'data/marketing', 'data/marketing/brand.json'],
+    ],
+    ['a folder data/marketing/ may still be written under', { 'data/plan.md': 'x' }, ['Data/plan.md'], ['data', 'data/plan.md']],
     ['a file nothing here answers to', { 'about.html': 'x' }, ['Index.html'], ['about.html']],
   ]) {
     test(`takeHivekuSpelling: ${what}`, async () => {
       const f = await folder(here);
-      await takeHivekuSpelling(f.dir, onHiveku, new Set(['data/brand-guide.md']));
+      await takeHivekuSpelling(f.dir, onHiveku, new Set(['docs/brand-guide.md']));
       assert.deepEqual(await everything(f.dir), after);
+    });
+  }
+
+  test('takeHivekuSpelling reads a folder of many files once for all its renames', { skip: !SIMULATED }, async () => {
+    const many = Array.from({ length: 60 }, (_, i) => `photo-${i}.JPG`);
+    const f = await folder(Object.fromEntries(many.map((name) => [name, 'x'])));
+    diskProbe.fs.calls.lstat = 0;
+    await takeHivekuSpelling(f.dir, many.map((name) => name.replace('.JPG', '.jpg')), new Set());
+    assert.deepEqual(await everything(f.dir), many.map((name) => name.replace('.JPG', '.jpg')).sort());
+    // One look for each name and one for each entry, by each of the two probes. By the square it would be over 3,600.
+    assert.ok(diskProbe.fs.calls.lstat < 60 * 6, `${diskProbe.fs.calls.lstat} looks at the disk for 60 files`);
+  });
+
+  // With its folder renamed, Hiveku's own file would be a site file: the next save would send it, the next Pull delete it.
+  for (const [what, onHiveku, after] of [
+    ['Data/', { 'Data/plan.md': 'plan', 'index.html': 'home' }, ['data', 'data/marketing', 'data/marketing/brand.json', 'data/plan.md', 'index.html']],
+    [
+      'data/Marketing/, beside a page in another letter case',
+      { 'data/Marketing/x.md': "a teammate's", 'data/plan.md': 'plan', 'Index.html': 'home' },
+      ['Index.html', 'data', 'data/marketing', 'data/marketing/brand.json', 'data/plan.md'],
+    ],
+  ]) {
+    test(`a Pull of a branch with ${what} leaves data/marketing/ where it is (a disk that folds names)`, async (t) => {
+      const f = await folder(
+        { 'data/marketing/brand.json': 'mine', 'data/plan.md': 'plan', 'index.html': 'home' },
+        { branch: 'feat/x', last_tree_etag: 'e1' },
+      );
+      if (SIMULATED || !(await realDiskFolds(f.dir))) return t.skip('needs a disk that folds names');
+      const c = fakeHiveku({ trees: { 'feat/x': onHiveku } });
+      const scm = scmFor(f, c);
+      await scm.pullFiles(c);
+      assert.deepEqual(await everything(f.dir), after);
+      assert.equal(await fs.readFile(path.join(f.dir, 'data/marketing/brand.json'), 'utf8'), 'mine');
+      await scm.refresh();
+      const listed = [...scm.getStatuses().keys()];
+      assert.deepEqual(listed.filter((p) => p.toLowerCase().startsWith('data/marketing/')), [], 'nothing in it is offered to a save');
     });
   }
 
@@ -1707,6 +1815,36 @@ describe('a disk that cannot say which file a name opens (ino 0)', () => {
     const f = await folder({ 'index.html': 'x' });
     await takeHivekuSpelling(f.dir, ['Index.html'], new Set());
     assert.deepEqual((await fs.readdir(f.dir)).filter((n) => n !== '.hiveku'), ['index.html']);
+  });
+});
+
+// ── A download holds files and folders only ───────────────────────────────────
+
+describe('a download that holds links', () => {
+  // The archive is made by hand, since a Windows computer may not let a test make a symlink to pack.
+  function archiveOf(entries) {
+    const blocks = [];
+    for (const [head, body = ''] of entries) {
+      const size = Buffer.byteLength(body);
+      const block = Buffer.alloc(512);
+      new tar.Header({ mode: 0o644, mtime: new Date(0), size, ...head }).encode(block);
+      blocks.push(block, Buffer.from(body), Buffer.alloc((512 - (size % 512)) % 512));
+    }
+    return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
+  }
+
+  test('writes neither kind of link, and the files beside them as usual', async () => {
+    const f = await folder({ 'index.html': 'home' });
+    serveArchive(
+      archiveOf([
+        [{ path: 'alias.html', type: 'SymbolicLink', linkpath: 'index.html' }],
+        [{ path: 'second.html', type: 'Link', linkpath: 'index.html' }],
+        [{ path: 'about.html', type: 'File' }, 'about'],
+      ]),
+    );
+    const extracted = await downloadAndExtract('https://snapshots.test/p1.tar.gz', f.dir);
+    assert.deepEqual([...extracted], ['about.html']);
+    assert.deepEqual((await fs.readdir(f.dir)).filter((n) => n !== '.hiveku').sort(), ['about.html', 'index.html']);
   });
 });
 
@@ -1778,7 +1916,7 @@ describe('extension.ts wiring', () => {
 
   test("Pull counts the folder's changes after a fresh refresh, then pulls through pullInto", () => {
     const b = body('pull');
-    const counted = b.indexOf("localChangesLine(scm.localChanges(), scm.branch === 'main' ? 'trash' : 'delete')");
+    const counted = b.indexOf("localChangesLine(scm.localChanges(), scm.branch === 'main' ? 'trash' : 'delete', 'latest')");
     assert.ok(counted > b.indexOf('await scm.refresh();'), 'counted after the refresh');
     assert.match(b, /if \(detail\) \{/);
     assert.match(b, /pullInto\(scm, client\)/);
@@ -1786,13 +1924,22 @@ describe('extension.ts wiring', () => {
 
   test('Revert (legacy) counts after a fresh refresh, then pulls through pullInto; Go back pulls through it too', () => {
     const b = body('legacyRestoreEntry');
-    for (const counted of [b.indexOf("const localLine = localChangesLine(scm.localChanges(), 'delete');"), b.indexOf('const confirm = await')]) {
+    for (const counted of [b.indexOf("const localLine = localChangesLine(scm.localChanges(), 'delete', 'version');"), b.indexOf('const confirm = await')]) {
       assert.ok(counted > 0 && b.slice(0, counted).trimEnd().endsWith('await scm.refresh();'), 'a fresh refresh right before the count');
     }
-    assert.match(b, /\{ modal: true, detail: localChangesLine\(scm\.localChanges\(\), 'trash'\) \}/);
+    assert.match(b, /\{ modal: true, detail: localChangesLine\(scm\.localChanges\(\), 'trash', 'version'\) \}/);
+    assert.doesNotMatch(b, /nothing is deleted/, "a branch's Revert deletes files that are only here");
     assert.equal((b.match(/await pullInto\(scm, client\);/g) ?? []).length, 2, 'Your site and branch lanes');
     const g = body('goBackWithVersions');
     assert.match(g, /pullInto: \(\) => pullInto\(scm, client\)/);
     assert.match(g, /await scm\.refresh\(\);\s*return scm\.localChanges\(\);/);
+  });
+
+  // What the renaming does is seen on a disk that folds names only (a Mac or Windows run); that both downloads call it,
+  // everywhere.
+  test("a tree and a snapshot both give files Hiveku's spelling", () => {
+    const of = (name) => readFileSync(path.join(here, '..', 'src', name), 'utf8');
+    assert.match(of('workspace.ts'), /if \(otherSpelling\) await takeHivekuSpelling\(root, /);
+    assert.match(of('scm.ts'), /some\(\(onDisk\) => !extracted\.has\(onDisk\)\)\) await takeHivekuSpelling\(this\.root, extracted, leftOut\);/);
   });
 });

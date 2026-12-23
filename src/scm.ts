@@ -225,11 +225,22 @@ export class HivekuScm implements vscode.Disposable {
     return this.statuses;
   }
 
-  /** This folder's own changes by kind, as the last refresh found them. */
-  localChanges(): LocalChanges {
-    const changes: LocalChanges = { modified: 0, added: 0, deleted: 0 };
-    for (const kind of this.statuses.values()) changes[kind] += 1;
+  /**
+   * This folder's own changes by kind, as the last refresh found them: the ones a new download of its branch writes over.
+   * With hiveku.includeAssetsOnDownload off, Your site's download holds no pictures or fonts and leaves this folder's as
+   * they are (pullFiles), so a changed SVG is in no count. A Switch writes a branch's whole tree: `everyFile` counts all.
+   */
+  localChanges(everyFile = false): LocalChanges {
+    const onMain = this.branch === 'main';
+    const leavesAssets = onMain && !everyFile && !this.includeAssets();
+    const changes: LocalChanges = { modified: 0, added: 0, deleted: 0, ...(onMain ? { textOnly: true } : {}) };
+    for (const [rel, kind] of this.statuses) if (!leavesAssets || !isSnapshotAssetPath(rel)) changes[kind] += 1;
     return changes;
+  }
+
+  /** Whether Your site's download holds its pictures, fonts and videos (hiveku.includeAssetsOnDownload). */
+  private includeAssets(): boolean {
+    return vscode.workspace.getConfiguration('hiveku').get<boolean>('includeAssetsOnDownload', true);
   }
 
   getDirtyDirectories(): ReadonlyMap<string, ChangeKind> {
@@ -517,7 +528,7 @@ export class HivekuScm implements vscode.Disposable {
     // rm's every local file not in the target branch, so a file the operator or
     // an agent just created was deleted with no prompt at all.
     await this.refresh();
-    const detail = localChangesLine(this.localChanges(), 'delete');
+    const detail = localChangesLine(this.localChanges(true), 'delete', 'branch');
     if (detail) {
       const ok = await vscode.window.showWarningMessage(`Switch to "${branchName}"?`, { modal: true, detail }, 'Switch');
       if (ok !== 'Switch') return;
@@ -592,9 +603,7 @@ export class HivekuScm implements vscode.Disposable {
       this.log.appendLine(`[pull] ${this.branch}: ${treeData.files.length} file(s) from the branch working tree`);
       return;
     }
-    const includeAssets = vscode.workspace
-      .getConfiguration('hiveku')
-      .get<boolean>('includeAssetsOnDownload', true);
+    const includeAssets = this.includeAssets();
     const snap = await api.snapshotUrl(client, this.link.project_id, includeAssets, undefined, { fresh: true });
     const leftOut = await readLeftOut(this.root, this.branch);
     const extracted = await downloadAndExtract(snap.download_url, this.root, {

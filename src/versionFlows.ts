@@ -415,7 +415,7 @@ export async function goBackToVersion(ctx: GoBackContext): Promise<GoBackOutcome
   }
   if (dry.noop) return alreadyThere(ctx, where, targetName, onMain);
 
-  const localLine = localChangesLine(await localChangesOf(ctx), onMain ? 'trash' : 'delete');
+  const localLine = localChangesLine(await localChangesOf(ctx), onMain ? 'trash' : 'delete', 'version');
   const detail = [...rollbackPlanLines(dry), ...(localLine ? [localLine] : [])].join('\n');
   const choice = await vscode.window.showWarningMessage(
     `Go back to "${targetName}"? Newer versions stay in History.`,
@@ -588,7 +588,7 @@ async function alreadyThere(ctx: GoBackContext, where: string, targetName: strin
   const butHere = changed === null ? 'the local changes in this folder could not be counted' : `this folder has ${count(changed, 'local change', 'local changes')}`;
   const choice = await vscode.window.showInformationMessage(
     `${where} already matches "${targetName}" on Hiveku, but ${butHere}. Re-download it?`,
-    { modal: true, detail: localChangesLine(local, onMain ? 'trash' : 'delete') },
+    { modal: true, detail: localChangesLine(local, onMain ? 'trash' : 'delete', 'latest') },
     RE_DOWNLOAD,
   );
   if (choice !== RE_DOWNLOAD) return 'noop';

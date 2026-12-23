@@ -518,8 +518,10 @@ export function isSnapshotAssetPath(filePath: string): boolean {
  *
  * An entry keeps its name when Hiveku has that name there too (this disk can hold only one of the two), when two of
  * Hiveku's names open it, and where a write is refused (safeProjectTarget: a file this folder keeps, one the disk cannot
- * place, a symlink). So does a folder above a file Hiveku left out of a save: its record (`keep`) names the file by its
- * path. A rename the system refuses leaves the old spelling, listed as before.
+ * place, a symlink). So does a folder above one of Hiveku's own files (serverManaged.ts), also before that file is there,
+ * or above a file Hiveku left out of a save (`keep`): both lists name a file by its path in exact letter case, so under
+ * Data/ this folder's data/marketing/brand.json would be a site file, sent by the next save and deleted by the next Pull.
+ * A rename the system refuses leaves the old spelling, listed as before.
  */
 export async function takeHivekuSpelling(root: string, paths: Iterable<string>, keep: ReadonlySet<string>): Promise<void> {
   const namesIn = new Map<string, Set<string>>();
@@ -532,7 +534,7 @@ export async function takeHivekuSpelling(root: string, paths: Iterable<string>, 
     });
   }
   const folded = (rel: string): string => rel.split('/').map((seg) => foldName(seg)).join('/');
-  const kept = [...keep].map(folded);
+  const kept = [...keep, ...SERVER_MANAGED_PATHS, ...SERVER_MANAGED_PREFIXES].map(folded);
   // A folder sorts before what is in it, so it has its new name when the names in it are asked for.
   for (const [dir, names] of [...namesIn].sort(([a], [b]) => (a < b ? -1 : 1))) {
     const at = (name: string): string => (dir ? `${dir}/${name}` : name);
@@ -543,9 +545,11 @@ export async function takeHivekuSpelling(root: string, paths: Iterable<string>, 
       if (entry === name || entry === UNKNOWN_ON_DISK || names.has(entry)) continue;
       nameFor.set(entry, nameFor.has(entry) ? null : name);
     }
+    // One for all renames in this folder: a new one for each file would read the whole folder every time.
+    const disk = new DiskProbe(root);
     for (const [entry, name] of nameFor) {
       if (name === null || kept.some((p) => p.startsWith(`${folded(at(entry))}/`))) continue;
-      const target = await safeProjectTarget(root, at(name), keep);
+      const target = await safeProjectTarget(root, at(name), keep, disk);
       if (target) await fs.rename(path.join(path.dirname(target), entry), target).catch(() => undefined);
     }
   }
