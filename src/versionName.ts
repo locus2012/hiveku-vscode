@@ -37,6 +37,10 @@ export type PathKind =
   | 'layout'
   | 'images'
   | 'logic'
+  | 'database'
+  | 'server'
+  | 'tests'
+  | 'instructions'
   | 'settings'
   | 'content'
   | 'notes'
@@ -86,9 +90,18 @@ export function normalizeVersionPath(path: string): string {
   return p;
 }
 
-function isServerManagedFile(filePath: string): boolean {
+/** The list compared with a path exactly as given. */
+function listedAsGiven(filePath: string): boolean {
   if (SERVER_MANAGED_PATHS.includes(filePath)) return true;
   return SERVER_MANAGED_PREFIXES.some((prefix) => filePath.startsWith(prefix));
+}
+
+/** As the builder's one spelling rule: `\` is a separator, empty and `.` parts are dropped, and a `..` part counts as listed. */
+function isServerManagedFile(filePath: string): boolean {
+  if (listedAsGiven(filePath)) return true;
+  const segments = filePath.split('\\').join('/').split('/');
+  if (segments.includes('..')) return true;
+  return listedAsGiven(segments.filter((segment) => segment !== '' && segment !== '.').join('/'));
 }
 
 /** The assistant's notes (`.ai/*`, `CLAUDE.md`, `.claude/**`, `.hiveku/*` at any depth): versioned, never shown. */
@@ -120,7 +133,12 @@ const ROUTE_FILE_RE = /(^|\/)(page|route|layout|template|loading|error|not-found
 
 function fileToRoute(filePath: string): { route: string; kind: RouteKind } | null {
   const clean = filePath.replace(/^\//, '');
-  if (clean === 'src/middleware.ts' || clean === 'middleware.ts') {
+  if (
+    clean === 'src/middleware.ts' ||
+    clean === 'middleware.ts' ||
+    clean === 'src/proxy.ts' ||
+    clean === 'proxy.ts'
+  ) {
     return { route: '(middleware)', kind: 'middleware' };
   }
   let m = clean.match(/^(?:src\/)?app\/(.*)$/);
@@ -160,6 +178,10 @@ const LABEL: Record<FixedKind, string> = {
   layout: 'Site layout',
   images: 'Images',
   logic: 'Forms and site logic',
+  database: 'Database setup',
+  server: 'Server code',
+  tests: 'Tests',
+  instructions: 'AI instructions',
   settings: 'Site settings',
   content: 'Blog content',
   notes: "Assistant's notes",
@@ -171,6 +193,10 @@ const PHRASE: Record<FixedKind, string> = {
   layout: 'the site layout',
   images: 'images',
   logic: 'forms and site logic',
+  database: 'the database setup',
+  server: 'server code',
+  tests: 'tests',
+  instructions: 'the AI instructions',
   settings: 'site settings',
   content: 'blog content',
   notes: "the assistant's notes",
@@ -185,10 +211,20 @@ const KIND_ORDER: readonly PathKind[] = [
   'content',
   'images',
   'logic',
+  'database',
+  'server',
   'settings',
+  'tests',
+  'instructions',
   'other',
   'notes',
 ];
+
+/** Things that say Added / Removed when every file of theirs was added / removed (the rest say Changed). */
+const ADDABLE_KINDS: readonly PathKind[] = ['part', 'images', 'content', 'server', 'tests', 'instructions'];
+
+/** Things a name too long for 80 characters leaves out first, while something else is left to name. */
+const SECONDARY_KINDS: readonly PathKind[] = ['tests', 'instructions'];
 
 const SETTINGS_FILE_RE =
   /^(package\.json|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|pnpm-workspace\.yaml|bun\.lockb?|tsconfig([.-][\w.-]+)?\.json|jsconfig\.json|next\.config\.[cm]?[jt]s|next-env\.d\.ts|vercel\.json|netlify\.toml|components\.json|hiveku\.cms\.json|instrumentation\.[jt]s|\.env(\..*)?|\.gitignore|\.npmrc|\.nvmrc|\.node-version|\.eslintrc(\..*)?|eslint\.config\.[cm]?[jt]s|\.prettierrc(\..*)?|prettier\.config\.[cm]?[jt]s|vite\.config\.[cm]?[jt]s|astro\.config\.[cm]?[jt]s)$/;
@@ -197,7 +233,13 @@ const SITE_FILE_RE =
 const STYLE_CONFIG_RE = /^(tailwind|postcss)\.config\.[cm]?[jt]s$/;
 const APP_IMAGE_RE = /^(opengraph-image|twitter-image|icon|apple-icon)(\.alt)?\.(tsx?|jsx?|txt)$/;
 const SPA_SHELL_RE = /^(App|main)\.(tsx|jsx|vue|svelte)$/;
-const TEST_FILE_RE = /\.(test|spec|stories)\.[cm]?[jt]sx?$/;
+const TEST_FILE_RE = /\.(test|spec)\.[cm]?[jt]sx?$/;
+/** Storybook stories show parts of the site; they are not tests and change nothing visitors see. */
+const STORY_FILE_RE = /\.stories\.[cm]?[jt]sx?$/;
+/** A test runner's own config at the root. */
+const TEST_CONFIG_RE = /^(vitest|jest|playwright|cypress)\.config\.[cm]?[jt]s$/;
+/** A module that runs only on the server by its name (Remix, SvelteKit: "db.server.ts"). */
+const SERVER_FILE_RE = /\.server\.[cm]?[jt]sx?$/;
 
 const STYLE_EXTS: readonly string[] = ['css', 'scss', 'sass', 'less', 'styl'];
 const FONT_EXTS: readonly string[] = ['woff', 'woff2', 'ttf', 'otf', 'eot'];
@@ -210,19 +252,39 @@ const MARKDOWN_EXTS: readonly string[] = ['md', 'mdx', 'markdown'];
 const APP_CODE_EXTS: readonly string[] = ['ts', 'tsx', 'js', 'jsx', 'mdx', 'md'];
 const COMPONENT_EXTS: readonly string[] = ['tsx', 'jsx', 'vue', 'svelte', 'astro'];
 const SCRIPT_EXTS: readonly string[] = ['ts', 'js', 'mjs', 'cjs'];
-const LOGIC_EXTS: readonly string[] = ['sql', 'prisma'];
+/** Database migrations, queries and schemas, wherever they sit. */
+const DATABASE_EXTS: readonly string[] = ['sql', 'prisma'];
 
 const STYLE_DIRS: readonly string[] = ['styles', 'theme'];
 const CONTENT_DIRS: readonly string[] = ['content', 'posts', '_posts'];
 const PART_DIRS: readonly string[] = ['components', '_components', 'sections', '_sections'];
+/** Top-level folders of tests (any __tests__ folder is tests at any depth). */
+const TEST_DIRS: readonly string[] = ['e2e', 'tests', 'test', 'cypress', 'playwright'];
+/** Top-level folders of the database setup: schemas, migrations, seeds, the database client. */
+const DATABASE_DIRS: readonly string[] = ['prisma', 'db', 'database', 'drizzle', 'migrations', 'supabase'];
+/** A folder of migrations at any depth ("db/migrations", "prisma/migrations"). */
+const MIGRATIONS_DIR = 'migrations';
+/** Top-level folders of code that runs only on the server (server actions, serverless functions). */
+const SERVER_DIRS: readonly string[] = ['server', 'actions', 'functions', 'netlify'];
+/** A folder of server-only code at any depth ("lib/server"). */
+const SERVER_DIR = 'server';
+/** Root-level folders under app/ whose scripts are server-only code. */
+const APP_SERVER_DIRS: readonly string[] = ['actions', 'server'];
 const LOGIC_DIRS: readonly string[] = [
-  'lib', 'utils', 'hooks', 'services', 'server', 'actions', 'api', 'store', 'stores', 'context',
-  'contexts', 'providers', 'helpers', 'types', 'db', 'prisma', 'supabase', 'functions', 'netlify',
-  'middleware',
+  'lib', 'utils', 'hooks', 'services', 'api', 'store', 'stores', 'context', 'contexts', 'providers',
+  'helpers', 'types', 'middleware',
 ];
+
+/**
+ * Instructions a project keeps for AI coding tools: the customer's own files, shown in names and change lists. Names
+ * match at any depth, in this exact casing; root paths match from the project root.
+ */
+const AI_INSTRUCTION_FILE_NAMES: readonly string[] = ['AGENTS.md', 'GEMINI.md'];
+const AI_INSTRUCTION_ROOT_PATHS: readonly string[] = ['.cursorrules', '.windsurfrules', '.github/copilot-instructions.md'];
+const AI_INSTRUCTION_ROOT_DIRS: readonly string[] = ['.cursor/rules/'];
 const APP_CUT_DIRS: readonly string[] = [
   'components', 'lib', 'utils', 'hooks', 'sections', 'ui', 'styles', 'types', 'data', 'helpers',
-  'actions', 'constants', 'content', 'assets', 'icons', 'images',
+  'actions', 'constants', 'content', 'assets', 'icons', 'images', 'server',
 ];
 const ROUTE_STATE_STEMS: readonly string[] = ['error', 'loading', 'default', 'template'];
 
@@ -334,7 +396,8 @@ function classifyApp(path: string, rel: readonly string[], stem: string, ext: st
 
   const route = fileToRoute(path);
   if (route) {
-    if (route.kind === 'api' || route.kind === 'middleware') return fixed('logic');
+    if (route.kind === 'api') return fixed('server');
+    if (route.kind === 'middleware') return fixed('logic');
     const page = pageFromRoute(route.route, false);
     if (route.kind === 'layout' || ROUTE_STATE_STEMS.includes(stem)) {
       return page.route === '/' ? fixed('layout') : page;
@@ -342,18 +405,26 @@ function classifyApp(path: string, rel: readonly string[], stem: string, ext: st
     return { ...page, pageFile: stem === 'page' };
   }
 
+  // A file under app/ that defines no route belongs to the page of its folder.
   const kept: string[] = [];
+  let cutAt: string | null = null;
   for (const segment of rel.slice(1, -1)) {
-    if (segment.startsWith('_') || APP_CUT_DIRS.includes(segment)) break;
+    if (segment.startsWith('_') || APP_CUT_DIRS.includes(segment)) {
+      cutAt = segment;
+      break;
+    }
     if (segment.startsWith('(') && segment.endsWith(')')) continue;
     if (segment.startsWith('@')) continue;
     kept.push(segment);
   }
-  if (kept[0] === 'api') return fixed('logic');
+  if (kept[0] === 'api') return fixed('server');
   const routeSegments = kept.length > 0 && LOCALE_SEGMENT_RE.test(kept[0]) ? kept.slice(1) : kept;
   if (routeSegments.length === 0) {
     if (COMPONENT_EXTS.includes(ext)) return partFrom(rel, stem);
-    if (!inPartFolder(rel) && SCRIPT_EXTS.includes(ext)) return fixed('logic');
+    if (!inPartFolder(rel) && SCRIPT_EXTS.includes(ext)) {
+      // app/actions/save.ts, app/server/db.ts: server actions and server-only modules.
+      return cutAt !== null && APP_SERVER_DIRS.includes(cutAt) ? fixed('server') : fixed('logic');
+    }
     return fixed('other');
   }
   return pageFromRoute('/' + kept.join('/'), false);
@@ -362,7 +433,8 @@ function classifyApp(path: string, rel: readonly string[], stem: string, ext: st
 function classifyPagesRouter(path: string): Classified {
   const route = fileToRoute(path);
   if (!route) return fixed('other');
-  if (route.kind === 'api' || route.kind === 'middleware') return fixed('logic');
+  if (route.kind === 'api') return fixed('server');
+  if (route.kind === 'middleware') return fixed('logic');
   const last = route.route.split('/').filter((segment) => segment.length > 0).pop() ?? '';
   if (last === '_app' || last === '_document' || last === '_error') return fixed('layout');
   return pageFromRoute(route.route, true);
@@ -380,8 +452,18 @@ function classify(input: string): Classified {
   const stem = dot > 0 ? base.slice(0, dot) : base;
   const first = rel[0] ?? '';
   const atRoot = rel.length === 1;
+  const folders = rel.slice(0, -1);
 
-  if (rel.includes('__tests__') || TEST_FILE_RE.test(base)) return fixed('other');
+  if (isAiInstructionPath(path, segments[segments.length - 1] ?? '')) return fixed('instructions');
+  if (
+    rel.includes('__tests__') ||
+    TEST_FILE_RE.test(base) ||
+    (!atRoot && TEST_DIRS.includes(first)) ||
+    (atRoot && TEST_CONFIG_RE.test(base))
+  ) {
+    return fixed('tests');
+  }
+  if (STORY_FILE_RE.test(base)) return fixed('other');
   if (atRoot && SETTINGS_FILE_RE.test(base)) return fixed('settings');
   if ((atRoot || first === 'app' || first === 'public') && SITE_FILE_RE.test(base)) return fixed('settings');
   if (atRoot && /^middleware\.[cm]?[jt]s$/.test(base)) return fixed('logic');
@@ -395,6 +477,8 @@ function classify(input: string): Classified {
   }
   if (MEDIA_EXTS.includes(ext)) return fixed('images');
   if (first === 'app' && APP_IMAGE_RE.test(base)) return fixed('images');
+  if (DATABASE_EXTS.includes(ext)) return fixed('database');
+  if (SERVER_FILE_RE.test(base)) return fixed('server');
   if (HTML_EXTS.includes(ext)) {
     const routeSegments = first === 'public' ? rel.slice(1) : rel.slice();
     routeSegments[routeSegments.length - 1] = stem;
@@ -407,8 +491,20 @@ function classify(input: string): Classified {
   if (first === 'pages' && !atRoot) return classifyPagesRouter(path);
   if (atRoot && SPA_SHELL_RE.test(base)) return fixed('layout');
   if (inPartFolder(rel)) return COMPONENT_EXTS.includes(ext) ? partFrom(rel, stem) : fixed('other');
-  if ((!atRoot && LOGIC_DIRS.includes(first)) || LOGIC_EXTS.includes(ext)) return fixed('logic');
+  if (first === 'supabase' && rel[1] === 'functions' && rel.length > 2) return fixed('server');
+  if ((!atRoot && DATABASE_DIRS.includes(first)) || folders.includes(MIGRATIONS_DIR)) return fixed('database');
+  if ((!atRoot && SERVER_DIRS.includes(first)) || folders.includes(SERVER_DIR)) return fixed('server');
+  if (!atRoot && LOGIC_DIRS.includes(first)) return fixed('logic');
   return fixed('other');
+}
+
+/** Is `path` (normalized, the project's own spelling) one of the instructions a project keeps for AI tools? */
+function isAiInstructionPath(path: string, fileName: string): boolean {
+  return (
+    AI_INSTRUCTION_FILE_NAMES.includes(fileName) ||
+    AI_INSTRUCTION_ROOT_PATHS.includes(path) ||
+    AI_INSTRUCTION_ROOT_DIRS.some((dir) => path.startsWith(dir) && path.length > dir.length)
+  );
 }
 
 /** What a file is to the customer. Never returns a path or extension in `name`. */
@@ -459,7 +555,7 @@ function pageStatus(page: PageSubject): ChangeStatus {
 }
 
 function thingVerb(thing: ThingSubject): string {
-  if (thing.kind === 'part' || thing.kind === 'images' || thing.kind === 'content') {
+  if (ADDABLE_KINDS.includes(thing.kind)) {
     if (thing.statuses.size === 1 && thing.statuses.has('added')) return 'Added';
     if (thing.statuses.size === 1 && thing.statuses.has('removed')) return 'Removed';
   }
@@ -477,7 +573,10 @@ function pageList(pages: readonly PageSubject[], first: boolean, countForm: bool
 }
 
 function thingList(things: readonly ThingSubject[]): string {
-  if (things.length >= 4) return plural(things.length, 'part of the site', 'parts of the site');
+  // Tests and the AI instructions do not count toward the four: "Changed the
+  // database setup, server code, tests and the AI instructions" stays named.
+  const counted = things.filter((thing) => !SECONDARY_KINDS.includes(thing.kind)).length;
+  if (counted >= 4) return plural(things.length, 'part of the site', 'parts of the site');
   const parts = things.filter((thing) => thing.kind === 'part');
   const items: string[] = [];
   let partsWritten = false;
@@ -566,21 +665,32 @@ export function describeChanges(changes: ChangeLists): string {
   const sortedThings = [...things.values()].sort(
     (a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || compareText(a.name, b.name),
   );
-  const thingGroups: Array<{ verb: string; things: ThingSubject[] }> = [];
-  for (const verb of THING_VERBS) {
-    const group = sortedThings.filter((thing) => thingVerb(thing) === verb);
-    if (group.length > 0) thingGroups.push({ verb, things: group });
-  }
+  const clausesFor = (list: readonly ThingSubject[]): string[] => {
+    const clauses: string[] = [];
+    for (const verb of THING_VERBS) {
+      const group = list.filter((thing) => thingVerb(thing) === verb);
+      if (group.length > 0) clauses.push(`${verb} ${thingList(group)}`);
+    }
+    return clauses;
+  };
+  const thingClauses = clausesFor(sortedThings);
+  // Too long: tests and the AI instructions go first, while something else is left to name.
+  const primaryThings = sortedThings.filter((thing) => !SECONDARY_KINDS.includes(thing.kind));
+  const primaryClauses =
+    primaryThings.length < sortedThings.length && (primaryThings.length > 0 || pageGroups.length > 0)
+      ? clausesFor(primaryThings)
+      : null;
 
   const pageClauses = (countForm: boolean): string[] =>
     pageGroups.map((group, index) => `${PAGE_VERB[group.status]} ${pageList(group.pages, index === 0, countForm)}`);
-  const thingClauses = thingGroups.map((group) => `${group.verb} ${thingList(group.things)}`);
 
   const oneThingClause = things.size > 0 ? [`Changed ${plural(things.size, 'part of the site', 'parts of the site')}`] : [];
   const candidates: string[] = [
     sentence([...pageClauses(false), ...thingClauses]),
+    ...(primaryClauses ? [sentence([...pageClauses(false), ...primaryClauses])] : []),
     sentence([...pageClauses(false), ...oneThingClause]),
     sentence([...pageClauses(true), ...thingClauses]),
+    ...(primaryClauses ? [sentence([...pageClauses(true), ...primaryClauses])] : []),
     sentence([...pageClauses(true), ...oneThingClause]),
   ];
   for (const candidate of candidates) {
@@ -598,6 +708,59 @@ const LEGACY_AGENT_BYLINE_RE = /^(?:Hiveku AI|AI):/;
 const FILE_EXTENSION_RE =
   /\.(tsx?|jsx?|[cm]js|s?css|sass|less|html?|json|mdx?|markdown|ya?ml|toml|xml|txt|svg|png|jpe?g|gif|webp|avif|ico|pdf|mp4|webm|woff2?|vue|svelte|astro|py|sql|prisma|sh|env|lock)\b/i;
 
+/**
+ * Folders of a disk or a project that are never the first part of a page's address, one part or more: "/etc/hosts",
+ * "/src/app". The second list only when more follows: "/home" is a page, "/home/ubuntu/site" is a path.
+ */
+const FS_ROOT_SEGMENTS: ReadonlySet<string> = new Set([
+  'etc', 'var', 'usr', 'tmp', 'bin', 'sbin', 'dev', 'proc', 'sys',
+  'opt', 'mnt', 'srv', 'root', 'boot', 'run',
+]);
+const MULTI_SEGMENT_FS_ROOTS: ReadonlySet<string> = new Set([
+  'home', 'users', 'library', 'applications', 'system', 'private', 'volumes',
+]);
+const CODE_ROOT_SEGMENTS: ReadonlySet<string> = new Set([
+  'src', 'app', 'pages', 'components', 'sections', 'lib', 'utils', 'hooks',
+  'public', 'styles', 'prisma', 'supabase', 'migrations', 'scripts', 'tests',
+  'e2e', 'cypress', 'playwright', 'middleware', 'drizzle', 'dist', 'build',
+  'api',
+]);
+/** Folders of code that make an address a path in any place of it. */
+const INNER_CODE_SEGMENTS: ReadonlySet<string> = new Set([
+  'src', 'app', 'components', 'prisma', 'supabase', 'migrations', 'drizzle',
+  'middleware', 'hooks', 'utils', 'e2e', 'cypress', 'playwright', 'dist', 'api',
+]);
+
+/**
+ * A page's address inside plain words ("/products", "/blog/2026", "/services/plumbing/"): 1 to 3 parts of letters, digits
+ * and hyphens, after a space, a quote or a bracket, and before one or the end. Never "src/app", "./x" or "/products?a=b".
+ */
+const WEBSITE_ROUTE_RE =
+  /(^|[\s("'`\u201c\u2018])(\/(?:[A-Za-z0-9][A-Za-z0-9-]*)(?:\/[A-Za-z0-9][A-Za-z0-9-]*){0,2}\/?)(?=$|\s|[.,:;!?"'`\u201d\u2019)]{1,3}(?=$|\s))/g;
+
+function isWebsiteRouteToken(token: string): boolean {
+  const segments = token.replace(/^\/+|\/+$/g, '').split('/');
+  if (segments.length === 0 || segments.length > 3) return false;
+  const lower = segments.map((segment) => segment.toLowerCase());
+  const first = lower[0];
+  if (FS_ROOT_SEGMENTS.has(first) || CODE_ROOT_SEGMENTS.has(first)) return false;
+  if (segments.length > 1 && MULTI_SEGMENT_FS_ROOTS.has(first)) return false;
+  // A Windows drive written the other way: "/C/Users/abe".
+  if (segments.length >= 2 && first.length === 1 && MULTI_SEGMENT_FS_ROOTS.has(lower[1])) return false;
+  return !lower.slice(1).some((segment) => INNER_CODE_SEGMENTS.has(segment));
+}
+
+/** Whether a name holds a file's path, or is nothing but a page's address, which does not say what changed. */
+function slashPathProblem(trimmed: string): 'path' | 'bare_route' | null {
+  if (trimmed.includes('\\') || trimmed.includes('//')) return 'path';
+  if (!trimmed.includes('/')) return null;
+  const withoutRoutes = trimmed.replace(WEBSITE_ROUTE_RE, (full: string, lead: string, token: string) =>
+    isWebsiteRouteToken(token) ? lead : full,
+  );
+  if (withoutRoutes.includes('/')) return 'path';
+  return /[\p{L}\p{N}]/u.test(withoutRoutes) ? null : 'bare_route';
+}
+
 /** Does `name` start with the exact legacy agent byline ("Hiveku AI:", "AI:")? */
 export function hasLegacyVersionPrefix(name: string): boolean {
   return LEGACY_AGENT_BYLINE_RE.test(String(name ?? '').trim());
@@ -611,13 +774,14 @@ export function stripLegacyVersionPrefix(name: string): string {
 
 /**
  * True when `name` reads as a plain version name: non-empty, at most 80
- * characters, no path separator, no file extension, no "fix:"-style prefix
- * and no legacy agent byline.
+ * characters, no file path (a page's address such as "/products" inside plain
+ * words is allowed), no file extension, no "fix:"-style prefix and no legacy
+ * agent byline.
  */
 export function isPlainVersionName(name: string): boolean {
   const trimmed = String(name ?? '').trim();
   if (!trimmed || trimmed.length > MAX_VERSION_NAME_LENGTH) return false;
-  if (/[\\/]/.test(trimmed)) return false;
+  if (slashPathProblem(trimmed) !== null) return false;
   if (FILE_EXTENSION_RE.test(trimmed)) return false;
   if (COMMIT_PREFIX_RE.test(trimmed)) return false;
   if (LEGACY_AGENT_BYLINE_RE.test(trimmed)) return false;
@@ -646,6 +810,9 @@ export function versionNameProblem(name: string): string | undefined {
   }
   if (COMMIT_PREFIX_RE.test(trimmed)) {
     return `Leave out prefixes like 'fix:' and say what changed in plain words, ${example}.`;
+  }
+  if (slashPathProblem(trimmed) === 'bare_route') {
+    return `Say what changed on that page, not only its address, ${example}.`;
   }
   return `Say what changed in plain words, without file names, folders or file types, ${example}.`;
 }

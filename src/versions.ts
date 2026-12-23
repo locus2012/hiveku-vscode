@@ -592,6 +592,43 @@ function count(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+// ── This folder's own changes, before a re-download ───────────────────────────
+
+/** This folder's own changes by kind, as Changes lists them. */
+export interface LocalChanges {
+  modified: number;
+  added: number;
+  deleted: number;
+}
+
+export function localChangeCount(changes: LocalChanges): number {
+  return changes.modified + changes.added + changes.deleted;
+}
+
+/**
+ * What a re-download does to this folder's own changes, for the prompt before a Pull, a Switch, a Revert or a Go back:
+ * an edited file is replaced, one that is only here goes, and one deleted here comes back. Where a new file goes depends
+ * on what is downloaded: Your site's snapshot moves it to the trash (scm.ts pullFiles); a branch's tree, and every
+ * Switch, deletes it (workspace.ts materializeTree). Empty when there are no changes. `null` means they could not be
+ * counted: the prompt then says what would happen to any, never nothing.
+ */
+export function localChangesLine(changes: LocalChanges | null, newFiles: 'trash' | 'delete'): string {
+  const goes = newFiles === 'trash' ? 'goes to the trash' : 'is deleted for good';
+  const go = newFiles === 'trash' ? 'go to the trash' : 'are deleted for good';
+  if (!changes) {
+    return `The local changes in this folder could not be counted. Any file you edited is replaced with Hiveku's copy, and any file that is only here ${goes}. Push or save a version first to keep them.`;
+  }
+  const total = localChangeCount(changes);
+  if (total <= 0) return '';
+  const { modified, added, deleted } = changes;
+  const parts: string[] = [];
+  if (modified) parts.push(`${count(modified, 'edited file is', 'edited files are')} replaced with Hiveku's copy`);
+  if (added) parts.push(`${count(added, 'file that is', 'files that are')} only here ${added === 1 ? goes : go}`);
+  if (deleted) parts.push(`${count(deleted, 'file you deleted comes', 'files you deleted come')} back`);
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0];
+  return `${count(total, 'local change', 'local changes')} in this folder: ${list}. Push or save a version first to keep ${total === 1 ? 'it' : 'them'}.`;
+}
+
 /** The lines of the "Go back?" modal, built from the dry run. Plain words; never a path. */
 export function rollbackPlanLines(dry: RollbackDryRun): string[] {
   const lines: string[] = [];

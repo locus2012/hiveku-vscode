@@ -31,6 +31,7 @@ import {
   rememberLeftOut,
   safeProjectTarget,
   storedHashOf,
+  takeHivekuSpelling,
   treeFileHash,
   walkFiles,
   writeProjectLink,
@@ -39,7 +40,7 @@ import {
 } from './workspace';
 // Versions (Wave 2): paged checkout, saving versions, naming. New logic lives
 // in these modules; the hooks below are small and named.
-import { checkoutTree, commitVersion, nothingToSaveMessage, saveVersion, serverCaps } from './versions';
+import { checkoutTree, commitVersion, localChangesLine, nothingToSaveMessage, saveVersion, serverCaps, type LocalChanges } from './versions';
 import { versionNameProblem } from './versionName';
 import { promoteMainIfUncommitted, versionAfterPush, type PromoteOutcome } from './versionFlows';
 
@@ -222,6 +223,13 @@ export class HivekuScm implements vscode.Disposable {
 
   getStatuses(): ReadonlyMap<string, ChangeKind> {
     return this.statuses;
+  }
+
+  /** This folder's own changes by kind, as the last refresh found them. */
+  localChanges(): LocalChanges {
+    const changes: LocalChanges = { modified: 0, added: 0, deleted: 0 };
+    for (const kind of this.statuses.values()) changes[kind] += 1;
+    return changes;
   }
 
   getDirtyDirectories(): ReadonlyMap<string, ChangeKind> {
@@ -509,18 +517,9 @@ export class HivekuScm implements vscode.Disposable {
     // rm's every local file not in the target branch, so a file the operator or
     // an agent just created was deleted with no prompt at all.
     await this.refresh();
-    if ((this.sc.count ?? 0) > 0) {
-      const ok = await vscode.window.showWarningMessage(
-        `Switch to "${branchName}"?`,
-        {
-          modal: true,
-          detail:
-            `${this.sc.count} local change(s) not pushed or saved as a version will be LOST — the branch's ` +
-            `content replaces local files, and anything not in that branch is deleted. ` +
-            `Push or save a version first if you want to keep them.`,
-        },
-        'Switch',
-      );
+    const detail = localChangesLine(this.localChanges(), 'delete');
+    if (detail) {
+      const ok = await vscode.window.showWarningMessage(`Switch to "${branchName}"?`, { modal: true, detail }, 'Switch');
       if (ok !== 'Switch') return;
     }
     const client = await this.clientFactory();
@@ -574,6 +573,8 @@ export class HivekuScm implements vscode.Disposable {
    * - Your site (main): the project's snapshot is extracted over the folder,
    *   then local files the snapshot lacks are moved to the trash (never asset
    *   files when the snapshot left assets out).
+   * Either way, what was written has Hiveku's spelling afterwards
+   * (takeHivekuSpelling).
    * Hiveku's own files and files it left out of a save are never written,
    * deleted or trashed (workspace.ts isKeptPath), nor is a path the disk
    * opens as one of them or cannot place (keptPathOnDisk): they stay as they
@@ -621,6 +622,8 @@ export class HivekuScm implements vscode.Disposable {
           /* already removed */
         }
       }
+      // A file the snapshot spells in another letter case was written into this folder's, which kept its name.
+      if ([...landed].some((onDisk) => !extracted.has(onDisk))) await takeHivekuSpelling(this.root, extracted, leftOut);
     }
     this.link = { ...this.link, last_pull_at: new Date().toISOString() };
   }

@@ -61,7 +61,7 @@ import {
   type ProjectLink,
 } from './workspace';
 import { goBackToVersion, VersionIndicator } from './versionFlows';
-import { serverCaps, versionHistoryPage, versionPickItem, type VersionEntry } from './versions';
+import { localChangesLine, serverCaps, versionHistoryPage, versionPickItem, type VersionEntry } from './versions';
 import {
   MERGE_AGAIN,
   OPEN_IN_DASHBOARD,
@@ -1526,9 +1526,10 @@ async function legacyRestoreEntry(scm: HivekuScm, client: HivekuMcpClient, entry
       );
       return;
     }
+    await scm.refresh();
     const confirm = await vscode.window.showWarningMessage(
       `Go back "${scm.link.project_name}" to "${entry.message}"? This restores that snapshot on Hiveku, then re-downloads it locally.`,
-      { modal: true },
+      { modal: true, detail: localChangesLine(scm.localChanges(), 'trash') },
       'Go back',
     );
     if (confirm !== 'Go back') return;
@@ -1556,7 +1557,7 @@ async function legacyRestoreEntry(scm: HivekuScm, client: HivekuMcpClient, entry
   const branches = await api.vcsBranches(client, scm.link.project_id);
   const ref = branches.find((b) => b.branch_name === scm.branch);
   await scm.refresh();
-  const localCount = scm.sc.count ?? 0;
+  const localLine = localChangesLine(scm.localChanges(), 'delete');
   const confirm = await vscode.window.showWarningMessage(
     `Revert "${scm.branch}" to "${entry.message}"?`,
     {
@@ -1564,9 +1565,7 @@ async function legacyRestoreEntry(scm: HivekuScm, client: HivekuMcpClient, entry
       detail:
         "Writes a new revert commit whose content is that commit's tree and moves the branch to it. " +
         'History stays; nothing is deleted. Uncommitted branch edits are discarded and the local folder is re-pulled to match.' +
-        (localCount > 0
-          ? `\n\n${localCount} uncommitted local change(s) in this folder will be overwritten. Commit or push first to keep them.`
-          : ''),
+        (localLine ? `\n\n${localLine}` : ''),
     },
     'Revert',
   );
@@ -1607,7 +1606,7 @@ async function goBackWithVersions(scm: HivekuScm, client: HivekuMcpClient, targe
     root: scm.root,
     localChanges: async () => {
       await scm.refresh();
-      return scm.sc.count ?? 0;
+      return scm.localChanges();
     },
     pullInto: () => pullInto(scm, client),
     refresh: () => scm.refresh(),
@@ -2255,17 +2254,9 @@ async function prune(scm: HivekuScm): Promise<void> {
 
 async function pull(scm: HivekuScm): Promise<void> {
   await scm.refresh();
-  if ((scm.sc.count ?? 0) > 0) {
-    const choice = await vscode.window.showWarningMessage(
-      'Pull latest from Hiveku?',
-      {
-        modal: true,
-        detail:
-          `${scm.sc.count} local change(s) in this folder will be overwritten with ` +
-          `Hiveku's current state. Push or save a version first if you want to keep them.`,
-      },
-      'Pull anyway',
-    );
+  const detail = localChangesLine(scm.localChanges(), scm.branch === 'main' ? 'trash' : 'delete');
+  if (detail) {
+    const choice = await vscode.window.showWarningMessage('Pull latest from Hiveku?', { modal: true, detail }, 'Pull anyway');
     if (choice !== 'Pull anyway') return;
   }
   const client = await clientForAccount(scm.link.account_id);

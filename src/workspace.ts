@@ -512,12 +512,53 @@ export function isSnapshotAssetPath(filePath: string): boolean {
 }
 
 /**
+ * Give files and folders here the spelling Hiveku has (VE-A66). On a disk that folds names, a tree's Index.html is
+ * written into this folder's index.html, and that entry keeps its old name: Changes then listed Index.html as deleted
+ * and index.html as added, and the next save renamed the page on Hiveku. `paths` are the files Hiveku has.
+ *
+ * An entry keeps its name when Hiveku has that name there too (this disk can hold only one of the two), when two of
+ * Hiveku's names open it, and where a write is refused (safeProjectTarget: a file this folder keeps, one the disk cannot
+ * place, a symlink). So does a folder above a file Hiveku left out of a save: its record (`keep`) names the file by its
+ * path. A rename the system refuses leaves the old spelling, listed as before.
+ */
+export async function takeHivekuSpelling(root: string, paths: Iterable<string>, keep: ReadonlySet<string>): Promise<void> {
+  const namesIn = new Map<string, Set<string>>();
+  for (const p of paths) {
+    const segments = p.split('/');
+    segments.forEach((name, i) => {
+      const dir = segments.slice(0, i).join('/');
+      const names = namesIn.get(dir) ?? new Set<string>();
+      namesIn.set(dir, names.add(name));
+    });
+  }
+  const folded = (rel: string): string => rel.split('/').map((seg) => foldName(seg)).join('/');
+  const kept = [...keep].map(folded);
+  // A folder sorts before what is in it, so it has its new name when the names in it are asked for.
+  for (const [dir, names] of [...namesIn].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const at = (name: string): string => (dir ? `${dir}/${name}` : name);
+    const probe = new DiskProbe(path.join(root, dir));
+    const nameFor = new Map<string, string | null>();
+    for (const name of names) {
+      const entry = probe.onDisk(name);
+      if (entry === name || entry === UNKNOWN_ON_DISK || names.has(entry)) continue;
+      nameFor.set(entry, nameFor.has(entry) ? null : name);
+    }
+    for (const [entry, name] of nameFor) {
+      if (name === null || kept.some((p) => p.startsWith(`${folded(at(entry))}/`))) continue;
+      const target = await safeProjectTarget(root, at(name), keep);
+      if (target) await fs.rename(path.join(path.dirname(target), entry), target).catch(() => undefined);
+    }
+  }
+}
+
+/**
  * Make the working tree match a branch tree: write every safe tree file and
  * delete tracked local files not in the tree. Never writes outside `root`,
  * never follows symlinks, and never touches ignored/local-only files, nor
  * Hiveku's own files or ones it left out of a save (`opts.keep`; by default
  * readLeftOut for the folder's branch): a tree that holds an old copy of one
  * does not replace this folder's, and a tree without one does not delete it.
+ * What it wrote has the tree's spelling afterwards (takeHivekuSpelling).
  * Returns the tree paths it left unwritten because the disk opens them as one
  * of those, or cannot say which file they open (keptPathOnDisk), each with
  * that kept path (or UNKNOWN_ON_DISK).
@@ -531,6 +572,7 @@ export async function materializeTree(
   const keep = opts.keep ?? (await readLeftOut(root));
   const probe = new DiskProbe(root);
   const caseTwins: Array<{ path: string; keptOnDisk: string }> = [];
+  let otherSpelling = false;
   for (const f of files) {
     const clean = typeof f.path === 'string' ? f.path.replace(/^\/+/, '') : '';
     const keptOnDisk = keptPathOnDisk(root, clean, keep, probe);
@@ -544,7 +586,10 @@ export async function materializeTree(
     // The name the disk holds this file under (index.html for a tree's Index.html on a Mac or Windows): the
     // deletion pass below reads names from the disk, so a tree that renames a file by letter case keeps it.
     const onDisk = probe.onDisk(clean);
-    if (onDisk !== UNKNOWN_ON_DISK) want.add(onDisk);
+    if (onDisk !== UNKNOWN_ON_DISK) {
+      want.add(onDisk);
+      otherSpelling ||= onDisk !== clean;
+    }
     await fs.mkdir(path.dirname(abs), { recursive: true });
     const buf = f.encoding === 'base64' ? Buffer.from(f.content, 'base64') : Buffer.from(f.content, 'utf8');
     await fs.writeFile(abs, buf);
@@ -557,6 +602,7 @@ export async function materializeTree(
       await fs.rm(path.join(root, rel), { force: true }).catch(() => undefined);
     }
   }
+  if (otherSpelling) await takeHivekuSpelling(root, files.map((f) => String(f.path).replace(/^\/+/, '')), keep);
   return caseTwins;
 }
 

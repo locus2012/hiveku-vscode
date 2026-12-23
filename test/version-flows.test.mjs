@@ -307,7 +307,10 @@ describe('D4: going back to a version', () => {
       branch,
       log,
       root: extra.root ?? path.join(os.tmpdir(), 'hk-goback-none'),
-      localChanges: async () => extra.local ?? 0,
+      localChanges: async () => {
+        if (extra.local instanceof Error) throw extra.local;
+        return { modified: 0, added: 0, deleted: 0, ...extra.local };
+      },
       pullInto: async () => order.push('pull'),
       refresh: async () => order.push('refresh'),
     };
@@ -416,13 +419,56 @@ describe('D4: going back to a version', () => {
     assert.deepEqual(order, ['dry']);
   });
 
-  test('on Your site, local changes are described truthfully: edits replaced, files only here kept', async () => {
+  test('the prompt says what happens to each kind of local change: the trash on Your site, gone for good on a branch', async () => {
     const order = [];
     let detail;
     answers({ pick: (i) => i[0], warning: (_m, o) => { detail = o.detail; return undefined; } });
     const c = client(NEW_TOOLS, rollbackAnswers(order));
-    await flows.goBackToVersion(ctx(c, order, 'main', { local: 2 }));
-    assert.match(detail, /2 local changes in this folder: edited files are replaced when it re-downloads; files only in this folder are kept\./);
+    await flows.goBackToVersion(ctx(c, order, 'main', { local: { modified: 2, added: 1, deleted: 1 } }));
+    assert.ok(
+      detail.endsWith("\n4 local changes in this folder: 2 edited files are replaced with Hiveku's copy, 1 file that is only here goes to the trash and 1 file you deleted comes back. Push or save a version first to keep them."),
+      detail,
+    );
+    const onBranch = client(NEW_TOOLS, {
+      ...rollbackAnswers(order),
+      project_vcs_branches: { data: [{ branch_name: 'feat/x', head_commit_id: 'bh' }] },
+      project_vcs_history: { data: [{ id: 'b1', branch_name: 'feat/x', message: 'First try', created_at: '2026-09-24T10:00:00Z' }] },
+    });
+    await flows.goBackToVersion(ctx(onBranch, order, 'feat/x', { local: { added: 2 } }));
+    assert.ok(detail.endsWith('\n2 local changes in this folder: 2 files that are only here are deleted for good. Push or save a version first to keep them.'), detail);
+    await flows.goBackToVersion(ctx(c, order));
+    assert.doesNotMatch(detail, /local change/, 'nothing is said when there are none');
+  });
+
+  test('local changes that could not be counted: the prompt says so, never nothing', async () => {
+    const order = [];
+    let detail;
+    answers({ pick: (i) => i[0], warning: (_m, o) => { detail = o.detail; return undefined; } });
+    log.lines.length = 0;
+    await flows.goBackToVersion(ctx(client(NEW_TOOLS, rollbackAnswers(order)), order, 'main', { local: new Error('The server did not answer') }));
+    assert.ok(
+      detail.endsWith("\nThe local changes in this folder could not be counted. Any file you edited is replaced with Hiveku's copy, and any file that is only here goes to the trash. Push or save a version first to keep them."),
+      detail,
+    );
+    assert.ok(log.lines.includes('[rollback] local changes could not be counted: The server did not answer'), log.lines.join('\n'));
+  });
+
+  test('already there on Hiveku, and the local changes could not be counted: it asks, instead of saying nothing is to change', async () => {
+    const order = [];
+    answers({ pick: (i) => i[0] });
+    const c = client(NEW_TOOLS, rollbackAnswers(order, applied, { data: { ...dry.data, noop: true } }));
+    assert.equal(await flows.goBackToVersion(ctx(c, order, 'main', { local: new Error('offline') })), 'noop');
+    assert.deepEqual(order, ['dry'], 'nothing is downloaded without a yes');
+    assert.equal(calls.infos[0][0], 'Your site (main) already matches "Before the sale" on Hiveku, but the local changes in this folder could not be counted. Re-download it?');
+    assert.match(calls.infos[0][1].detail, /^The local changes in this folder could not be counted\./);
+  });
+
+  test('already there on Hiveku and here: nothing to change', async () => {
+    const order = [];
+    answers({ pick: (i) => i[0] });
+    const c = client(NEW_TOOLS, rollbackAnswers(order, applied, { data: { ...dry.data, noop: true } }));
+    assert.equal(await flows.goBackToVersion(ctx(c, order)), 'noop');
+    assert.deepEqual(calls.infos.map((i) => i[0]), ['Your site (main) already matches "Before the sale". Nothing to change.']);
   });
 
   test('files the rollback removed leave the folder (to the trash) before the re-download; local-only and outside paths never', async () => {
@@ -573,7 +619,7 @@ describe('D4: going back to a version', () => {
     const order = [];
     answers({ pick: (i) => i[0], info: (_m, _o, ...b) => b[0] });
     const c = client(NEW_TOOLS, rollbackAnswers(order, applied, { data: { ...dry.data, noop: true } }));
-    assert.equal(await flows.goBackToVersion(ctx(c, order, 'main', { local: 3 })), 'noop');
+    assert.equal(await flows.goBackToVersion(ctx(c, order, 'main', { local: { modified: 3 } })), 'noop');
     assert.deepEqual(order, ['dry', 'pull', 'refresh']);
     assert.match(calls.infos[0][0], /already matches "Before the sale" on Hiveku, but this folder has 3 local changes/);
   });
