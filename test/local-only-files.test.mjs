@@ -12,7 +12,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { loadOut } from './helpers/load.mjs';
 
-const { walkFiles, isIgnoredPath, materializeTree, writeBaseManifest, readProjectLink, readFileForCommit, storedHashOf } = loadOut('workspace');
+const { walkFiles, isIgnoredPath, writeBaseManifest, readProjectLink, readFileForCommit, storedHashOf } = loadOut('workspace');
+const { materializeTree } = loadOut('placing');
 
 test('isIgnoredPath: skipped names (case-insensitive), secret .env* files, root-only build/dist/out, and Desktop local files', () => {
   for (const p of [

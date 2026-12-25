@@ -161,13 +161,14 @@
     },
     {
       "path": "app/api/contact/route.ts",
-      "expected_kind": "logic",
-      "expected_name": "Forms and site logic"
+      "expected_kind": "server",
+      "expected_name": "Server code",
+      "note": "an API route runs only on the server (HK-689)"
     },
     {
       "path": "app/api/contact/helpers.ts",
-      "expected_kind": "logic",
-      "expected_name": "Forms and site logic"
+      "expected_kind": "server",
+      "expected_name": "Server code"
     },
     {
       "path": "app/globals.css",
@@ -269,8 +270,8 @@
     },
     {
       "path": "pages/api/hello.ts",
-      "expected_kind": "logic",
-      "expected_name": "Forms and site logic"
+      "expected_kind": "server",
+      "expected_name": "Server code"
     },
     {
       "path": "pages/_app.tsx",
@@ -357,8 +358,8 @@
     },
     {
       "path": "components/Header.test.tsx",
-      "expected_kind": "other",
-      "expected_name": "Other files"
+      "expected_kind": "tests",
+      "expected_name": "Tests"
     },
     {
       "path": "lib/cms.ts",
@@ -387,13 +388,15 @@
     },
     {
       "path": "supabase/migrations/001_init.sql",
-      "expected_kind": "logic",
-      "expected_name": "Forms and site logic"
+      "expected_kind": "database",
+      "expected_name": "Database setup",
+      "note": "a database migration is never \"forms and site logic\" (HK-689)"
     },
     {
       "path": "prisma/schema.prisma",
-      "expected_kind": "logic",
-      "expected_name": "Forms and site logic"
+      "expected_kind": "database",
+      "expected_name": "Database setup",
+      "note": "the database schema (HK-689)"
     },
     {
       "path": "package.json",
@@ -740,9 +743,9 @@
     },
     {
       "path": "AGENTS.md",
-      "expected_kind": "other",
-      "expected_name": "Other files",
-      "note": "a project's AGENTS.md is the customer's own file (the Codex lane writes none)"
+      "expected_kind": "instructions",
+      "expected_name": "AI instructions",
+      "note": "a project's AGENTS.md is the customer's own file (the Codex lane writes none): shown, and named for what it is (HK-689)"
     },
     {
       "path": ".claude/skills/seo/SKILL.md",
@@ -833,6 +836,171 @@
       "path": "components/sections/constructor/index.tsx",
       "expected_kind": "part",
       "expected_name": "Constructor"
+    },
+    {
+      "path": "prisma/migrations/20261024000001_profile_reminder_once/migration.sql",
+      "expected_kind": "database",
+      "expected_name": "Database setup",
+      "note": "HK-689: a migration, never \"forms and site logic\""
+    },
+    {
+      "path": "drizzle/0001_init.sql",
+      "expected_kind": "database",
+      "expected_name": "Database setup"
+    },
+    {
+      "path": "scripts/sql/add-slug-columns.sql",
+      "expected_kind": "database",
+      "expected_name": "Database setup",
+      "note": "a .sql file is database work wherever it sits"
+    },
+    {
+      "path": "db/schema.ts",
+      "expected_kind": "database",
+      "expected_name": "Database setup"
+    },
+    {
+      "path": "src/db/index.ts",
+      "expected_kind": "database",
+      "expected_name": "Database setup"
+    },
+    {
+      "path": "migrations/001_users.js",
+      "expected_kind": "database",
+      "expected_name": "Database setup"
+    },
+    {
+      "path": "supabase/config.toml",
+      "expected_kind": "database",
+      "expected_name": "Database setup"
+    },
+    {
+      "path": "src/actions/automated-profile-reminders.ts",
+      "expected_kind": "server",
+      "expected_name": "Server code",
+      "note": "HK-689: server actions run on the server"
+    },
+    {
+      "path": "app/actions/save.ts",
+      "expected_kind": "server",
+      "expected_name": "Server code"
+    },
+    {
+      "path": "app/server/db.ts",
+      "expected_kind": "server",
+      "expected_name": "Server code",
+      "note": "a server-only folder under app/ is not a page"
+    },
+    {
+      "path": "app/api/cron/reminders/route.ts",
+      "expected_kind": "server",
+      "expected_name": "Server code"
+    },
+    {
+      "path": "app/rss.xml/route.ts",
+      "expected_kind": "server",
+      "expected_name": "Server code",
+      "note": "every route handler runs on the server, under api/ or not"
+    },
+    {
+      "path": "app/models/user.server.ts",
+      "expected_kind": "server",
+      "expected_name": "Server code",
+      "note": "a *.server.* module runs only on the server"
+    },
+    {
+      "path": "src/lib/server/auth.ts",
+      "expected_kind": "server",
+      "expected_name": "Server code"
+    },
+    {
+      "path": "server/trpc.ts",
+      "expected_kind": "server",
+      "expected_name": "Server code"
+    },
+    {
+      "path": "functions/index.js",
+      "expected_kind": "server",
+      "expected_name": "Server code"
+    },
+    {
+      "path": "netlify/functions/contact.ts",
+      "expected_kind": "server",
+      "expected_name": "Server code"
+    },
+    {
+      "path": "supabase/functions/send-email/index.ts",
+      "expected_kind": "server",
+      "expected_name": "Server code"
+    },
+    {
+      "path": "api/contact.ts",
+      "expected_kind": "logic",
+      "expected_name": "Forms and site logic",
+      "note": "a top-level api/ folder can be the browser's own code (src/api): site logic"
+    },
+    {
+      "path": "src/actions/automated-profile-reminders.test.ts",
+      "expected_kind": "tests",
+      "expected_name": "Tests",
+      "note": "HK-689"
+    },
+    {
+      "path": "e2e/booking.spec.ts",
+      "expected_kind": "tests",
+      "expected_name": "Tests"
+    },
+    {
+      "path": "tests/helpers.ts",
+      "expected_kind": "tests",
+      "expected_name": "Tests"
+    },
+    {
+      "path": "src/test/setup.ts",
+      "expected_kind": "tests",
+      "expected_name": "Tests"
+    },
+    {
+      "path": "vitest.config.ts",
+      "expected_kind": "tests",
+      "expected_name": "Tests"
+    },
+    {
+      "path": "components/Header.stories.tsx",
+      "expected_kind": "other",
+      "expected_name": "Other files",
+      "note": "stories are not tests"
+    },
+    {
+      "path": "packages/web/AGENTS.md",
+      "expected_kind": "instructions",
+      "expected_name": "AI instructions"
+    },
+    {
+      "path": "GEMINI.md",
+      "expected_kind": "instructions",
+      "expected_name": "AI instructions"
+    },
+    {
+      "path": ".cursorrules",
+      "expected_kind": "instructions",
+      "expected_name": "AI instructions"
+    },
+    {
+      "path": ".cursor/rules/style.mdc",
+      "expected_kind": "instructions",
+      "expected_name": "AI instructions"
+    },
+    {
+      "path": ".github/copilot-instructions.md",
+      "expected_kind": "instructions",
+      "expected_name": "AI instructions"
+    },
+    {
+      "path": "agents.md",
+      "expected_kind": "other",
+      "expected_name": "Other files",
+      "note": "exact casing, as for CLAUDE.md"
     }
   ],
   "changes": [
@@ -1211,8 +1379,8 @@
         ],
         "removed": []
       },
-      "note": "logic",
-      "expected": "Changed forms and site logic"
+      "note": "logic, and an API route as server code",
+      "expected": "Changed forms and site logic and server code"
     },
     {
       "input": {
@@ -1618,7 +1786,7 @@
         ],
         "removed": []
       },
-      "expected": "Changed forms and site logic"
+      "expected": "Changed forms and site logic and the database setup"
     },
     {
       "input": {
@@ -1868,7 +2036,7 @@
         "removed": []
       },
       "note": "Pages Router site",
-      "expected": "Edited the Home page and changed site styles and forms and site logic"
+      "expected": "Edited the Home page and changed site styles and server code"
     },
     {
       "input": {
@@ -1924,8 +2092,8 @@
         ],
         "removed": []
       },
-      "note": "AGENTS.md is the customer's own file",
-      "expected": "Edited 1 file"
+      "note": "AGENTS.md is the customer's own file: named, never \"Edited 1 file\"",
+      "expected": "Changed the AI instructions"
     },
     {
       "input": {
@@ -1993,6 +2161,271 @@
       },
       "note": "a dynamic page under a folder named constructor",
       "expected": "Removed each page under Constructor"
+    },
+    {
+      "input": {
+        "added": [
+          "prisma/migrations/20261024000001_activity_logs_profile_reminder_once/migration.sql",
+          "src/actions/profile-reminder-once.ts",
+          "src/actions/automated-profile-reminders.test.ts",
+          "src/actions/activity-logs.test.ts"
+        ],
+        "modified": [
+          "src/actions/automated-profile-reminders.ts",
+          "src/actions/activity-logs.ts",
+          "prisma/schema.prisma",
+          "AGENTS.md"
+        ],
+        "removed": []
+      },
+      "note": "HK-689: a migration, the schema, server actions, tests and AGENTS.md (was \"Changed forms and site logic\")",
+      "expected": "Added tests and changed the database setup, server code and the AI instructions"
+    },
+    {
+      "input": {
+        "added": [],
+        "modified": [
+          "prisma/migrations/20261024000001_activity_logs_profile_reminder_once/migration.sql",
+          "src/actions/automated-profile-reminders.ts",
+          "src/actions/automated-profile-reminders.test.ts",
+          "prisma/schema.prisma",
+          "AGENTS.md"
+        ],
+        "removed": []
+      },
+      "note": "tests and the AI instructions do not count toward the four things that become \"N parts of the site\"",
+      "expected": "Changed the database setup, server code, tests and the AI instructions"
+    },
+    {
+      "input": {
+        "added": [],
+        "modified": [
+          "app/globals.css",
+          "lib/cms.ts",
+          "db/schema.ts",
+          "server/trpc.ts",
+          "e2e/a.spec.ts"
+        ],
+        "removed": []
+      },
+      "note": "four other things still do, and N counts the tests too",
+      "expected": "Changed 5 parts of the site"
+    },
+    {
+      "input": {
+        "added": [
+          "prisma/migrations/20261024000001_activity_logs_profile_reminder_once/migration.sql"
+        ],
+        "modified": [],
+        "removed": []
+      },
+      "note": "an added migration changes the database setup",
+      "expected": "Changed the database setup"
+    },
+    {
+      "input": {
+        "added": [],
+        "modified": [
+          "prisma/schema.prisma"
+        ],
+        "removed": []
+      },
+      "expected": "Changed the database setup"
+    },
+    {
+      "input": {
+        "added": [],
+        "modified": [
+          "src/actions/automated-profile-reminders.ts",
+          "src/actions/activity-logs.ts"
+        ],
+        "removed": []
+      },
+      "expected": "Changed server code"
+    },
+    {
+      "input": {
+        "added": [
+          "app/api/cron/reminders/route.ts",
+          "src/lib/server/reminders.ts"
+        ],
+        "modified": [],
+        "removed": []
+      },
+      "expected": "Added server code"
+    },
+    {
+      "input": {
+        "added": [
+          "src/actions/automated-profile-reminders.test.ts",
+          "e2e/reminders.spec.ts"
+        ],
+        "modified": [],
+        "removed": []
+      },
+      "expected": "Added tests"
+    },
+    {
+      "input": {
+        "added": [],
+        "modified": [],
+        "removed": [
+          "components/Header.test.tsx"
+        ]
+      },
+      "expected": "Removed tests"
+    },
+    {
+      "input": {
+        "added": [
+          "tests/helpers.ts"
+        ],
+        "modified": [
+          "vitest.config.ts"
+        ],
+        "removed": []
+      },
+      "expected": "Changed tests"
+    },
+    {
+      "input": {
+        "added": [
+          "AGENTS.md"
+        ],
+        "modified": [],
+        "removed": []
+      },
+      "expected": "Added the AI instructions"
+    },
+    {
+      "input": {
+        "added": [],
+        "modified": [
+          "CLAUDE.md",
+          "AGENTS.md"
+        ],
+        "removed": []
+      },
+      "note": "the assistant's own CLAUDE.md stays one of its notes",
+      "expected": "Changed the AI instructions"
+    },
+    {
+      "input": {
+        "added": [],
+        "modified": [
+          "app/page.tsx",
+          "app/page.test.tsx"
+        ],
+        "removed": []
+      },
+      "expected": "Edited the Home page and changed tests"
+    },
+    {
+      "input": {
+        "added": [
+          "src/actions/profile-reminder-once.ts",
+          "src/actions/automated-profile-reminders.ts",
+          "src/actions/automated-profile-reminders.test.ts",
+          "AGENTS.md"
+        ],
+        "modified": [
+          "prisma/migrations/20261024000001_activity_logs_profile_reminder_once/migration.sql",
+          "prisma/schema.prisma"
+        ],
+        "removed": []
+      },
+      "expected": "Added server code, tests and the AI instructions and changed the database setup"
+    },
+    {
+      "input": {
+        "added": [
+          "app/contact/contact.test.tsx",
+          "e2e/contact.spec.ts"
+        ],
+        "modified": [
+          "app/page.tsx",
+          "app/about/page.tsx",
+          "app/contact/page.tsx",
+          "app/globals.css",
+          "app/api/contact/route.ts",
+          "AGENTS.md"
+        ],
+        "removed": []
+      },
+      "note": "too long: tests and the AI instructions are left out first",
+      "expected": "Edited the Home, About and Contact pages and changed site styles and server code"
+    },
+    {
+      "input": {
+        "added": [
+          "e2e/pricing.spec.ts",
+          "GEMINI.md"
+        ],
+        "modified": [
+          "app/pricing-and-plans/page.tsx",
+          "app/frequently-asked-questions/page.tsx",
+          "app/terms-of-service/page.tsx"
+        ],
+        "removed": []
+      },
+      "note": "too long even with only the pages: they become a count, and tests stay named",
+      "expected": "Edited 3 pages and added tests and the AI instructions"
+    },
+    {
+      "input": {
+        "added": [],
+        "modified": [
+          "supabase/functions/send-email/index.ts",
+          "supabase/migrations/002_add_index.sql"
+        ],
+        "removed": []
+      },
+      "expected": "Changed the database setup and server code"
+    },
+    {
+      "input": {
+        "added": [],
+        "modified": [
+          "lib/cms.ts",
+          "db/schema.ts",
+          "server/trpc.ts"
+        ],
+        "removed": []
+      },
+      "expected": "Changed forms and site logic, the database setup and server code"
+    },
+    {
+      "input": {
+        "added": [],
+        "modified": [
+          "components/Header.stories.tsx"
+        ],
+        "removed": []
+      },
+      "expected": "Edited 1 file"
+    },
+    {
+      "input": {
+        "added": [],
+        "modified": [
+          ".cursorrules",
+          ".github/copilot-instructions.md",
+          ".cursor/rules/style.mdc"
+        ],
+        "removed": []
+      },
+      "expected": "Changed the AI instructions"
+    },
+    {
+      "input": {
+        "added": [],
+        "modified": [
+          "app/api/contact/route.ts",
+          "components/ContactForm.tsx"
+        ],
+        "removed": []
+      },
+      "expected": "Changed the contact form and server code"
     }
   ],
   "name_checks": [
@@ -2154,6 +2587,191 @@
       "note": "no colon: not the byline",
       "expected_plain": true,
       "expected_without_byline": "Hiveku AI - Updated the header"
+    },
+    {
+      "name": "Product pages moved under /products, new Ancillary page and breadcrumbs",
+      "note": "HK-3038: website section URL inside plain words is allowed",
+      "expected_plain": true
+    },
+    {
+      "name": "Redirected /old-offer to /pricing",
+      "note": "two website URL routes in one sentence",
+      "expected_plain": true
+    },
+    {
+      "name": "Moved blog posts under /blog/2026",
+      "note": "two-segment website URL route",
+      "expected_plain": true
+    },
+    {
+      "name": "Moved plumbing pages under /services/plumbing",
+      "note": "customer website services route is not a code root",
+      "expected_plain": true
+    },
+    {
+      "name": "Updated links on /products.",
+      "note": "website URL route before a sentence-ending period",
+      "expected_plain": true
+    },
+    {
+      "name": "Added /products/ trailing slash redirect",
+      "note": "website URL route with a trailing slash",
+      "expected_plain": true
+    },
+    {
+      "name": "Updated /home hero banner",
+      "note": "single-segment /home website route is allowed",
+      "expected_plain": true
+    },
+    {
+      "name": "Added /applications overview page",
+      "note": "single-segment /applications website route is allowed",
+      "expected_plain": true
+    },
+    {
+      "name": "Updated /library resource center",
+      "note": "single-segment /library website route is allowed",
+      "expected_plain": true
+    },
+    {
+      "name": "Updated links (\"/products\", \"/pricing\")",
+      "note": "website URL routes inside quotes and parentheses",
+      "expected_plain": true
+    },
+    {
+      "name": "/products",
+      "note": "bare URL route alone does not describe what changed",
+      "expected_plain": false
+    },
+    {
+      "name": "/old /new",
+      "note": "bare URL routes with no plain words",
+      "expected_plain": false
+    },
+    {
+      "name": "/products?foo=bar",
+      "note": "URL query string glued to a bare route",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated /products?id=123&debug=true",
+      "note": "URL query string on a route",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated /products:8080 endpoint",
+      "note": "port/colon glued to a route",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated /products,foo",
+      "note": "non-space token glued after comma",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated /products)evil",
+      "note": "non-space token glued after closing paren",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated src/app/products",
+      "note": "relative source path without extension",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated components/Header",
+      "note": "relative component path without extension",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated /etc/passwd settings",
+      "note": "OS filesystem root path",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated /Users/abe/site files",
+      "note": "macOS filesystem path",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated /C/Users/abe files",
+      "note": "POSIX-style Windows drive path",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated /home/ubuntu/site files",
+      "note": "multi-segment Unix home path",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated /Applications/Hiveku bundle",
+      "note": "multi-segment macOS Applications path",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated /app/products layout",
+      "note": "code tree root /app",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated /src/components/Header",
+      "note": "code tree root /src",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated /project/src/Header",
+      "note": "nested code segment /src",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated /v1/api/checkout",
+      "note": "nested API segment /api",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated /en/app/page",
+      "note": "nested Next.js /app segment",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated /api/checkout handler",
+      "note": "code/API path /api",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated /products/[slug] layout",
+      "note": "Next.js dynamic bracket route segment",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated /products/my_file copy",
+      "note": "underscore filename segment inside slash path",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated /products/item.php link",
+      "note": "dot extension on a slash path even outside FILE_EXTENSION_RE",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated /.ai/memory notes",
+      "note": "dotfile path segment",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated ./products and ../pricing",
+      "note": "dot-relative paths",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated https://example.com/products",
+      "note": "full URL with double slash",
+      "expected_plain": false
+    },
+    {
+      "name": "Updated header / footer",
+      "note": "lone slash separator",
+      "expected_plain": false
     }
   ]
 }

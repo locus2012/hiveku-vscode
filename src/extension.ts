@@ -60,7 +60,8 @@ import {
   readBaseManifest,
   type ProjectLink,
 } from './workspace';
-import { goBackToVersion, VersionIndicator } from './versionFlows';
+import { VersionIndicator } from './versionFlows';
+import { goBackHere, pullLatest, restoreYourSite, revertBranchTo, type PullContext } from './pullFlow';
 import { serverCaps, versionHistoryPage, versionPickItem, type VersionEntry } from './versions';
 import {
   MERGE_AGAIN,
@@ -1435,6 +1436,11 @@ function resolveFileProject(uri: vscode.Uri): ResolvedFile | undefined {
 // ── Git-like Source Control commands ─────────────────────────────────────────
 
 async function checkRemote(scm: HivekuScm): Promise<void> {
+  const differs = scm.differs();
+  if (differs) {
+    if ((await vscode.window.showWarningMessage(differs, 'Pull')) === 'Pull') await pull(scm);
+    return;
+  }
   if (scm.branch !== 'main') {
     const rs = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Window, title: `Hiveku: checking branch "${scm.branch}"…` },
@@ -1519,73 +1525,15 @@ async function revertToEntry(scm: HivekuScm, entry: VersionEntry): Promise<void>
 
 async function legacyRestoreEntry(scm: HivekuScm, client: HivekuMcpClient, entry: VersionEntry): Promise<void> {
   const onMain = !scm.branch || scm.branch === 'main';
-  if (onMain) {
-    if (!entry.checkpoint_hash) {
-      vscode.window.showWarningMessage(
-        'That version cannot be restored from VS Code on this server. Restore it from Project history in Hiveku.',
-      );
-      return;
-    }
-    const confirm = await vscode.window.showWarningMessage(
-      `Go back "${scm.link.project_name}" to "${entry.message}"? This restores that snapshot on Hiveku, then re-downloads it locally.`,
-      { modal: true },
-      'Go back',
+  if (onMain && !entry.checkpoint_hash) {
+    vscode.window.showWarningMessage(
+      'That version cannot be restored from VS Code on this server. Restore it from Project history in Hiveku.',
     );
-    if (confirm !== 'Go back') return;
-    await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: 'Restoring version…' },
-      async () => {
-        await api.checkpointRestore(client, scm.link.project_id, entry.checkpoint_hash!);
-        await pullInto(scm, client);
-      },
-    );
-    await scm.refresh();
-    await refreshAfterMutation(scm, {
-      branches: true,
-      prs: true,
-      history: true,
-      invalidateDiff: true,
-      invalidateRemote: true,
-      invalidateFileHistory: true,
-      refreshHead: true,
-    });
-    vscode.window.showInformationMessage(`Restored "${entry.message}".`);
     return;
   }
-
-  const branches = await api.vcsBranches(client, scm.link.project_id);
-  const ref = branches.find((b) => b.branch_name === scm.branch);
-  await scm.refresh();
-  const localCount = scm.sc.count ?? 0;
-  const confirm = await vscode.window.showWarningMessage(
-    `Revert "${scm.branch}" to "${entry.message}"?`,
-    {
-      modal: true,
-      detail:
-        "Writes a new revert commit whose content is that commit's tree and moves the branch to it. " +
-        'History stays; nothing is deleted. Uncommitted branch edits are discarded and the local folder is re-pulled to match.' +
-        (localCount > 0
-          ? `\n\n${localCount} uncommitted local change(s) in this folder will be overwritten. Commit or push first to keep them.`
-          : ''),
-    },
-    'Revert',
-  );
-  if (confirm !== 'Revert') return;
-  await vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: `Reverting ${scm.branch}…` },
-    async () => {
-      const commit = await api.vcsRevert(
-        client,
-        scm.link.project_id,
-        scm.branch,
-        entry.id,
-        ref?.head_commit_id ?? undefined,
-      );
-      log.appendLine(`[revert] ${scm.branch} -> ${entry.id} as ${commit.id}`);
-      await pullInto(scm, client);
-    },
-  );
-  await scm.refresh();
+  const ctx = pullContext(scm, client);
+  const done = onMain ? await restoreYourSite(ctx, entry, entry.checkpoint_hash!) : await revertBranchTo(ctx, entry);
+  if (done === 'cancelled') return;
   await refreshAfterMutation(scm, {
     branches: true,
     prs: true,
@@ -1595,24 +1543,11 @@ async function legacyRestoreEntry(scm: HivekuScm, client: HivekuMcpClient, entry
     invalidateFileHistory: true,
     refreshHead: true,
   });
-  vscode.window.showInformationMessage(`Reverted "${scm.branch}" to "${entry.message}".`);
+  if (done === 'done') vscode.window.showInformationMessage(onMain ? `Restored "${entry.message}".` : `Reverted "${scm.branch}" to "${entry.message}".`);
 }
 
 async function goBackWithVersions(scm: HivekuScm, client: HivekuMcpClient, target?: VersionEntry): Promise<void> {
-  const outcome = await goBackToVersion({
-    client,
-    projectId: scm.link.project_id,
-    branch: scm.branch,
-    log,
-    root: scm.root,
-    localChanges: async () => {
-      await scm.refresh();
-      return scm.sc.count ?? 0;
-    },
-    pullInto: () => pullInto(scm, client),
-    refresh: () => scm.refresh(),
-    ...(target ? { target } : {}),
-  });
+  const outcome = await goBackHere(pullContext(scm, client), target);
   if (outcome !== 'cancelled') {
     await refreshAfterMutation(scm, {
       branches: true,
@@ -1766,8 +1701,8 @@ async function mergeBranches(scm: HivekuScm, sourceBranch: string, into: string)
       const details = result.conflict_details ?? {};
       const detailPaths = Object.keys(details);
       if (detailPaths.length > 0) {
-        await scm.writeFiles(details);
-        await scm.refresh();
+        if (!(await scm.writeFiles(details))) return;
+        await scm.refreshWhenDone();
         const firstAbs = await safeProjectTarget(scm.root, detailPaths[0]);
         if (firstAbs) {
           await vscode.window.showTextDocument(vscode.Uri.file(firstAbs));
@@ -1776,7 +1711,7 @@ async function mergeBranches(scm: HivekuScm, sourceBranch: string, into: string)
           `Conflict markers written on ${landed}. Resolve <<<<<<< ======= >>>>>>> markers, then save a version.`,
         );
       } else {
-        await scm.refresh();
+        await scm.refreshWhenDone();
         vscode.window.showWarningMessage(
           `Switched to ${landed}. Conflicts (${result.conflicts.slice(0, 4).join(', ')}) have no text markers (e.g. binary or delete conflicts); resolve them manually or via a Pull Request in Hiveku.`,
         );
@@ -2254,26 +2189,7 @@ async function prune(scm: HivekuScm): Promise<void> {
 }
 
 async function pull(scm: HivekuScm): Promise<void> {
-  await scm.refresh();
-  if ((scm.sc.count ?? 0) > 0) {
-    const choice = await vscode.window.showWarningMessage(
-      'Pull latest from Hiveku?',
-      {
-        modal: true,
-        detail:
-          `${scm.sc.count} local change(s) in this folder will be overwritten with ` +
-          `Hiveku's current state. Push or save a version first if you want to keep them.`,
-      },
-      'Pull anyway',
-    );
-    if (choice !== 'Pull anyway') return;
-  }
-  const client = await clientForAccount(scm.link.account_id);
-  await vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: 'Pulling latest from Hiveku…' },
-    () => pullInto(scm, client),
-  );
-  await scm.refresh();
+  if (!(await pullLatest(scm, async () => pullContext(scm, await clientForAccount(scm.link.account_id))))) return;
   await refreshAfterMutation(scm, {
     branches: true,
     prs: true,
@@ -2286,30 +2202,16 @@ async function pull(scm: HivekuScm): Promise<void> {
   vscode.window.showInformationMessage('Pulled latest from Hiveku.');
 }
 
-async function pullInto(scm: HivekuScm, client: HivekuMcpClient): Promise<void> {
-  const onBranch = scm.branch !== 'main';
-  // The files (scm.ts pullFiles): a branch's tree replaces the folder; Your site's snapshot is
-  // extracted over it and files it lacks go to the trash. Hiveku's own files stay as they are.
-  await scm.pullFiles(client);
-  scm.invalidateBranchTreeCache();
-  vcsDiffProvider?.invalidate(scm.link.account_id, scm.link.project_id);
-  fileHistoryHandle?.invalidateAll();
-
-  try {
-    const detail = await api.projectGet(client, scm.link.project_id);
-    const freshName = typeof detail.name === 'string' && detail.name ? detail.name : undefined;
-    if (freshName && freshName !== scm.link.project_name) {
-      const oldName = scm.link.project_name;
-      scm.link = { ...scm.link, project_name: freshName };
-      refreshStatusBar();
-      vscode.window.showInformationMessage(
-        `Project renamed in Hiveku: "${oldName}" is now "${freshName}". Titles updated; the local folder keeps its name.`,
-      );
-    }
-  } catch {
-    /* name sync is best-effort */
-  }
-
-  await writeProjectLink(scm.root, scm.link);
-  if (!onBranch) await captureBaseline(scm.root).catch(() => undefined);
+function pullContext(scm: HivekuScm, client: HivekuMcpClient): PullContext {
+  return {
+    scm,
+    client,
+    log,
+    filesCame: () => {
+      scm.invalidateBranchTreeCache();
+      vcsDiffProvider?.invalidate(scm.link.account_id, scm.link.project_id);
+      fileHistoryHandle?.invalidateAll();
+    },
+    renamed: refreshStatusBar,
+  };
 }

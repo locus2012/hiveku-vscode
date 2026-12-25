@@ -27,6 +27,8 @@ import {
   branchBarState,
   branchLabel,
   goBackTargets,
+  localChangeCount,
+  localChangesLine,
   needsVersion,
   notVersionedYetSentence,
   onlyNotesChanged,
@@ -43,6 +45,7 @@ import {
   versionPickItem,
   vcsRollback,
   vcsStatus,
+  type LocalChanges,
   type NothingToSend,
   type RemoteDirty,
   type RollbackApplied,
@@ -214,15 +217,23 @@ export interface GoBackContext {
   branch: string;
   log: Log;
   /**
-   * The folder. On Your site the re-download is a snapshot extracted over it,
-   * which never deletes, so files the rollback removed are moved to the trash
-   * here first.
+   * The folder. On Your site, files the rollback removed are moved to the
+   * trash here, before the re-download (scm.ts pullFiles) extracts a snapshot
+   * over it.
    */
   root: string;
-  /** Refresh the Changes list and return how many local changes a re-pull would overwrite. */
-  localChanges: () => Promise<number>;
-  /** Re-download the tree into the folder after the rollback. */
-  pullInto: () => Promise<void>;
+  /**
+   * Refresh the Changes list and return this folder's own changes, which the re-download replaces (scm.ts localChanges).
+   * `everyFile` counts also those a download without pictures leaves alone.
+   */
+  localChanges: (everyFile?: boolean) => Promise<LocalChanges>;
+  /**
+   * Re-download the tree into the folder after the rollback. False: files changed here meanwhile, and the person said no to
+   * losing them. `trashed`: how many files are in the trash by now.
+   */
+  pullInto: (trashed?: number) => Promise<boolean>;
+  /** Hiveku has gone back, or may have: until the folder has followed, a Push asks first (scm.ts hivekuMoved). */
+  hivekuMoved?: () => Promise<void>;
   refresh: () => Promise<void>;
   /** Optional pre-selected version (e.g. from the History sidebar), skipping the version picker. */
   target?: VersionEntry;
@@ -350,12 +361,14 @@ async function pickVersion(ctx: GoBackContext, branchName: string, head: string 
   }
 }
 
-/** The modal line about local changes a re-download replaces; on Your site new local files are kept. */
-function localChangesLine(local: number, onMain: boolean): string[] {
-  if (local <= 0) return [];
-  return onMain
-    ? [`${count(local, 'local change', 'local changes')} in this folder: edited files are replaced when it re-downloads; files only in this folder are kept. Push first to keep your edits.`]
-    : [`${count(local, 'local change', 'local changes')} in this folder will be replaced when it re-downloads (files only in this folder are removed). Push first to keep them.`];
+/** This folder's own changes for the prompt; null when Changes could not be refreshed, which the prompt then says. */
+async function localChangesOf(ctx: GoBackContext, everyFile = false): Promise<LocalChanges | null> {
+  try {
+    return await ctx.localChanges(everyFile);
+  } catch (e) {
+    ctx.log.appendLine(`[rollback] local changes could not be counted: ${plainErrorMessage(e)}`);
+    return null;
+  }
 }
 
 /**
@@ -410,8 +423,9 @@ export async function goBackToVersion(ctx: GoBackContext): Promise<GoBackOutcome
   }
   if (dry.noop) return alreadyThere(ctx, where, targetName, onMain);
 
-  const local = await ctx.localChanges().catch(() => 0);
-  const detail = [...rollbackPlanLines(dry), ...localChangesLine(local, onMain)].join('\n');
+  // Every file: the ones going back removes are moved to the trash below, also a picture the download leaves alone.
+  const localLine = localChangesLine(await localChangesOf(ctx, true), onMain ? 'trash' : 'delete', 'version');
+  const detail = [...rollbackPlanLines(dry), ...(localLine ? [localLine] : [])].join('\n');
   const choice = await vscode.window.showWarningMessage(
     `Go back to "${targetName}"? Newer versions stay in History.`,
     { modal: true, detail },
@@ -430,26 +444,33 @@ export async function goBackToVersion(ctx: GoBackContext): Promise<GoBackOutcome
     }
     const settled = await settleUncertainApply(ctx, target, targetName, where, e);
     if (settled.outcome !== 'landed') {
+      await ctx.hivekuMoved?.();
       await ctx.refresh().catch(() => undefined);
       return settled.outcome;
     }
     removed.push(...removedPathsToDelete(settled.dry));
   }
 
+  await ctx.hivekuMoved?.();
+
   const liveLine = onMain
     ? ' The live site was not changed; publish from Hiveku when visitors should see it.'
     : '';
 
-  // Your site re-downloads as a snapshot extracted over the folder, which
-  // never deletes: without this, files the rollback removed stay here, show
-  // as local additions, and the next Push (and its version) brings them back.
-  // Done BEFORE the re-download, so the baseline it records matches Hiveku.
+  // Files the rollback removed must leave this folder, or they show as local
+  // additions and the next Push (and its version) brings them back. Moved
+  // here, BEFORE the re-download, so each one that stays is named, and the
+  // baseline the re-download records matches Hiveku.
   let leftLine = '';
+  let inTheTrash = 0;
+  let stuck = false;
   if (onMain) {
     const { trashed, kept } = await trashLocalFiles(ctx.root, removed, ctx.log);
+    inTheTrash = trashed;
     if (trashed) ctx.log.appendLine(`[rollback] moved ${trashed} file(s) the rollback removed to the trash`);
     const unlisted = dry.changes?.truncated ? Math.max(0, (dry.changes.files?.removed ?? 0) - removed.length) : 0;
-    if (kept.length) {
+    stuck = kept.length > 0;
+    if (stuck) {
       leftLine += ` ${count(kept.length, 'file', 'files')} removed on Hiveku could not be moved to the trash here (${kept.slice(0, 3).join(', ')}${kept.length > 3 ? ', …' : ''}); delete ${kept.length === 1 ? 'it' : 'them'} before you push.`;
     }
     if (unlisted) {
@@ -458,7 +479,9 @@ export async function goBackToVersion(ctx: GoBackContext): Promise<GoBackOutcome
   }
 
   try {
-    await ctx.pullInto();
+    if (!(await ctx.pullInto(inTheTrash))) void vscode.window.showWarningMessage(notBroughtUpToDate(inTheTrash));
+    // Files the older version does not have are still here, pictures among them.
+    if (stuck) await ctx.hivekuMoved?.();
   } catch (e) {
     ctx.log.appendLine(`[rollback] re-download failed: ${(e as Error).message}`);
     void vscode.window.showWarningMessage(
@@ -492,9 +515,15 @@ async function applyRollback(ctx: GoBackContext, target: VersionEntry, targetNam
   return applied;
 }
 
+/** After a no to the question about files that changed meanwhile: Hiveku went back, this folder did not follow. */
+export function notBroughtUpToDate(trashed: number): string {
+  const already = trashed > 0 ? ` ${count(trashed, 'file that the older version does not have is', 'files that the older version does not have are')} in the trash.` : '';
+  return `Hiveku went back, but this folder was not brought up to date, because you said no.${already} Run Hiveku: Pull Latest from Hiveku before you push.`;
+}
+
 type Settled =
   | { outcome: 'landed'; versionId: string | null | undefined; dry: RollbackDryRun }
-  | { outcome: 'incomplete' | 'unknown' | 'refused' };
+  | { outcome: 'incomplete' | 'unknown' };
 
 /**
  * The apply failed without a clear refusal. Ask the same preview again:
@@ -563,8 +592,10 @@ async function settleUncertainApply(
       void vscode.window.showWarningMessage(`Hiveku did not confirm going back to "${targetName}". ${notSure}`);
       return { outcome: incomplete ? 'incomplete' : 'unknown' };
     }
-    void vscode.window.showErrorMessage(rollbackErrorMessage(e));
-    return { outcome: incomplete ? 'incomplete' : 'refused' };
+    // "Nothing was changed" is true of this try. The first one had no clear answer, and may still have gone through.
+    const first = incomplete ? 'took some files back, not all' : 'may have changed files';
+    void vscode.window.showErrorMessage(`${said(new Error(rollbackErrorMessage(e)))} That is about the second try: the first one ${first}. ${notSure}`);
+    return { outcome: incomplete ? 'incomplete' : 'unknown' };
   }
 }
 
@@ -574,19 +605,21 @@ async function settleUncertainApply(
  * stopping at "nothing to change".
  */
 async function alreadyThere(ctx: GoBackContext, where: string, targetName: string, onMain: boolean): Promise<'noop'> {
-  const local = await ctx.localChanges().catch(() => 0);
-  if (local <= 0) {
+  const local = await localChangesOf(ctx);
+  const changed = local ? localChangeCount(local) : null;
+  if (changed === 0) {
     void vscode.window.showInformationMessage(`${where} already matches "${targetName}". Nothing to change.`);
     return 'noop';
   }
+  const butHere = changed === null ? 'the local changes in this folder could not be counted' : `this folder has ${count(changed, 'local change', 'local changes')}`;
   const choice = await vscode.window.showInformationMessage(
-    `${where} already matches "${targetName}" on Hiveku, but this folder has ${count(local, 'local change', 'local changes')}. Re-download it?`,
-    { modal: true, detail: localChangesLine(local, onMain).join('\n') },
+    `${where} already matches "${targetName}" on Hiveku, but ${butHere}. Re-download it?`,
+    { modal: true, detail: localChangesLine(local, onMain ? 'trash' : 'delete', 'latest') },
     RE_DOWNLOAD,
   );
   if (choice !== RE_DOWNLOAD) return 'noop';
   try {
-    await ctx.pullInto();
+    if (!(await ctx.pullInto())) return 'noop';
   } catch (e) {
     void vscode.window.showWarningMessage(`This folder could not re-download: ${said(e)} Run Hiveku: Pull Latest from Hiveku.`);
   }

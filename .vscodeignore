@@ -8,6 +8,7 @@ tsconfig.json
 .gitignore
 node_modules/.cache/**
 test/**
+.x114/**
 *.vsix
 *.log
 .DS_Store

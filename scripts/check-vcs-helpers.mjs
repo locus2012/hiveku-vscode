@@ -77,12 +77,12 @@ await check('diffSideText: absent side is empty, binary and oversized are labell
 const FIXTURE_PATH = new URL('./fixtures/version-naming-cases.json', import.meta.url);
 const fixture = JSON.parse(readFileSync(FIXTURE_PATH, 'utf8'));
 
-await check('naming fixture: the copied table is whole (153 paths, 94 changes, 31 name checks, max 80)', () => {
+await check('naming fixture: the copied table is whole (184 paths, 115 changes, 68 name checks, max 80)', () => {
   assert.equal(fixture.max_name_length, 80);
   assert.equal(vn.MAX_VERSION_NAME_LENGTH, fixture.max_name_length);
-  assert.ok(fixture.paths.length >= 153, `paths: ${fixture.paths.length}`);
-  assert.ok(fixture.changes.length >= 94, `changes: ${fixture.changes.length}`);
-  assert.ok(fixture.name_checks.length >= 31, `name_checks: ${fixture.name_checks.length}`);
+  assert.ok(fixture.paths.length >= 184, `paths: ${fixture.paths.length}`);
+  assert.ok(fixture.changes.length >= 115, `changes: ${fixture.changes.length}`);
+  assert.ok(fixture.name_checks.length >= 68, `name_checks: ${fixture.name_checks.length}`);
 });
 
 await check('naming fixture: describePath matches EVERY paths row (whole object, route only on pages)', () => {
@@ -116,6 +116,12 @@ await check('versionNameProblem says nothing exactly when a name is plain (never
     assert.equal(problem === undefined, vn.isPlainVersionName(name), JSON.stringify(name));
     if (problem) assert.ok(!/[\\/]|\.tsx?\b/.test(problem.replace(/'[^']*'/g, '')), `the explanation itself stays plain: ${problem}`);
   }
+});
+
+await check("a page's address inside plain words is a name, and one that is nothing else is asked what changed there", () => {
+  assert.equal(vn.versionNameProblem('Updated the prices on /products'), undefined);
+  assert.match(vn.versionNameProblem('/products'), /not only its address/);
+  assert.match(vn.versionNameProblem('Updated /src/app'), /without file names/);
 });
 
 /** A small deterministic generator, so the property checks are the same on every run. */
