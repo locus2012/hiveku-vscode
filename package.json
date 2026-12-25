@@ -2,7 +2,7 @@
   "name": "hiveku-vscode",
   "displayName": "Hiveku",
   "description": "Native Source Control for Hiveku site projects in VS Code and Cursor: inline diffs, file status badges, branches, pull requests, history, rollback, and .env.local sync under ~/.hiveku/accounts.",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "publisher": "hiveku",
   "license": "MIT",
   "icon": "icon.png",
@@ -15,7 +15,7 @@
     "url": "https://github.com/locus2012/hiveku-vscode/issues"
   },
   "engines": {
-    "vscode": "^1.85.0"
+    "vscode": "^1.101.0"
   },
   "categories": [
     "SCM Providers"
@@ -708,11 +708,11 @@
     "publish:all": "node scripts/publish-all.mjs --target=all"
   },
   "dependencies": {
-    "tar": "^7.5.24"
+    "tar": "^8.1.12"
   },
   "devDependencies": {
-    "@types/node": "^20.11.0",
-    "@types/vscode": "^1.85.0",
+    "@types/node": "^22.15.0",
+    "@types/vscode": "~1.101.0",
     "typescript": "^5.4.0"
   }
 }
