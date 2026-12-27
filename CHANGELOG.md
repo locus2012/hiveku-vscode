@@ -1,7 +1,7 @@
 # Changelog
 
 ## 1.1.5
-- **An account you add by pasting a key shows its own name.** It was listed as `key-` with letters and numbers, and its sites were downloaded into a folder of that name. To mend an account listed that way, paste its key once more, or a new key for the same account. The account comes in under its name, and you download its sites again there. The old entry and its folder stay as they are, and changes you made in that folder are not copied over: open it and save them to Hiveku first. Then run "Hiveku: Remove Account", choose the old entry and Disconnect. Its folder stays on your disk. If the account was already connected, the pasted key replaces the one it had.
+- **An account you add by pasting a key shows its own name.** It was listed as `key-` with letters and numbers, and its sites were downloaded into a folder of that name. To mend an account listed that way, paste its key once more, or a new key for the same account. The account comes in under its name, and you download its sites again there. The old entry and its folder stay as they are, and changes you made there are not copied over. To keep them, click each site under the old entry in the Hiveku sidebar, open it, and save your changes to Hiveku. Then run "Hiveku: Remove Account", choose the old entry and Disconnect. Its folder stays on your disk. If the account was already connected, the pasted key replaces the one it had.
 - **Removing an account no longer switches off a key that another account in the list uses.** A message says when the key stays active, and for which account.
 
 ## 1.1.4
