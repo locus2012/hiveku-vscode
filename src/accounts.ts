@@ -47,6 +47,26 @@ function connectKeyHash(key: string): string {
   return crypto.createHash('sha256').update(`hiveku-vscode connect key\n${key.trim()}`, 'utf8').digest('hex');
 }
 
+/**
+ * The account a get_account_info answer names. Hiveku answers with a list, { data: [account], total: 1 }; an answer
+ * with one object is read too. A key belongs to exactly one account, so a list with none or with several names nobody.
+ */
+export function accountInAnswer(info: unknown): { accountId?: string; name?: string } {
+  const isObject = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value);
+  const data = isObject(info) && info.data ? info.data : info;
+  const account = Array.isArray(data) ? (data.length === 1 ? data[0] : undefined) : data;
+  if (!isObject(account)) return {};
+  const firstText = (...keys: string[]): string | undefined => {
+    for (const key of keys) {
+      const value = account[key];
+      if (typeof value === 'string' && value.trim()) return value.trim();
+    }
+    return undefined;
+  };
+  return { accountId: firstText('account_id', 'id'), name: firstText('name', 'account_name', 'company_name', 'company') };
+}
+
 /** Told when Hiveku refuses a stored account's key: the account, and the key the refused client held. */
 export type KeyRefusedListener = (accountId: string, key: string) => void;
 
@@ -133,24 +153,17 @@ export class AccountStore {
       throw new Error(`Could not validate key against ${baseUrl}: ${err instanceof Error ? err.message : String(err)}`);
     }
 
-    const data = (info.data && typeof info.data === 'object' ? info.data : info) as Record<string, unknown>;
-    const accountId =
-      (typeof data.account_id === 'string' && data.account_id) ||
-      (typeof data.id === 'string' && data.id) ||
-      `key-${hashShort(key)}`;
-    const name =
-      (typeof data.name === 'string' && data.name) ||
-      (typeof data.account_name === 'string' && data.account_name) ||
-      (typeof data.company === 'string' && data.company) ||
-      accountId;
+    const account = accountInAnswer(info);
+    const accountId = account.accountId ?? `key-${hashShort(key)}`;
+    const name = account.name ?? accountId;
 
     await this.ctx.secrets.store(secretKey(accountId), key);
     this.invalidateClients(accountId);
     const records = this.list().filter((r) => r.accountId !== accountId);
-    records.push({ accountId, label: String(name) });
+    records.push({ accountId, label: name });
     await this.setIndex(records);
     await this.removeFromArchived([accountId]);
-    return { accountId, label: String(name) };
+    return { accountId, label: name };
   }
 
   /**

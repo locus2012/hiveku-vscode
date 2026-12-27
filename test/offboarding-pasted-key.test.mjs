@@ -132,7 +132,7 @@ async function startMcp() {
   const stub = await startStub((rpc) => {
     if (rpc?.method !== 'tools/call') return undefined;
     if (mcp.refusing) return coreAuthRefusal(401, rpc.id, REVOKED_KEY_MESSAGE);
-    const text = JSON.stringify({ data: { account_id: A, name: 'Northwind' } });
+    const text = JSON.stringify({ data: [{ id: A, name: 'Northwind', company_name: null }], total: 1 });
     return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text }] } }) };
   });
   mcp.base = stub.base;

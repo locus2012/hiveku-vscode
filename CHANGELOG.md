@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.1.5
+- **An account you add by pasting a key shows its own name again.** It was listed as `key-` with letters and numbers, and its sites were downloaded into a folder of that name. To mend an account that is listed that way, paste its key once more: the account then comes in under its name. The old entry and its folder stay as they are, so nothing you changed there is lost. When you no longer need that entry, sign out of it. Accounts added with Connect Hiveku were never affected.
+
 ## 1.1.4
 - **The question before a Pull, a Switch, a Revert or a Go back says what happens to your own changes.** It counts the files you edited, added and deleted, and says which are replaced, which go to the trash and which are deleted for good.
 - **Files you change while a command runs are not written over without asking.** A second question names files you edited or added after the first one. A file that changes even later is left alone and named.
