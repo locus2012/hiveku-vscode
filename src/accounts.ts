@@ -281,6 +281,20 @@ export class AccountStore {
     return newIds;
   }
 
+  /**
+   * Another account here, active or archived, that holds the same key as this one, if any. An account an earlier
+   * version kept as "key-…" and the same account under its own name share the pasted key: revoking it for one of them
+   * would stop the other.
+   */
+  async otherHolderOfKey(accountId: string): Promise<AccountRecord | undefined> {
+    const key = await this.getKey(accountId);
+    if (!key) return undefined;
+    for (const other of this.allRecords()) {
+      if (other.accountId !== accountId && (await this.getKey(other.accountId)) === key) return other;
+    }
+    return undefined;
+  }
+
   /** Follow account renames from Hiveku (label is display-only; the id is identity). */
   async updateLabel(accountId: string, label: string): Promise<void> {
     const records = this.list();

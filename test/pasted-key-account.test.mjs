@@ -86,6 +86,45 @@ test('an account an earlier version kept as "key-…" stays, with its key and it
   assert.equal(store.getFolder('key-1a2b3c'), '/made/up/key-1a2b3c');
 });
 
+test('two entries with one key: each names the other, also from the archive, and an entry with its own key names nobody', async (t) => {
+  const { store, base } = await storeAnswering(t, { data: [account()], total: 1 });
+  const key = madeUpKey();
+  await store.addAccount('key-1a2b3c', 'key-1a2b3c', key);
+  await store.addAccount(B, 'Contoso', madeUpKey());
+  assert.equal(await store.otherHolderOfKey('key-1a2b3c'), undefined);
+  await store.signIn(key, base);
+  assert.equal((await store.otherHolderOfKey('key-1a2b3c')).accountId, A);
+  assert.equal((await store.otherHolderOfKey(A)).accountId, 'key-1a2b3c');
+  assert.equal(await store.otherHolderOfKey(B), undefined);
+  await store.archive('key-1a2b3c');
+  assert.equal((await store.otherHolderOfKey(A)).accountId, 'key-1a2b3c');
+  await store.signOut('key-1a2b3c');
+  await store.forgetRemovedAccount('key-1a2b3c');
+  assert.equal(await store.otherHolderOfKey(A), undefined);
+  assert.equal(await store.getKey(A), key);
+});
+
+test('two accounts whose keys are both gone share nothing', async (t) => {
+  const { store } = await storeAnswering(t, { data: [], total: 0 });
+  for (const id of [A, B]) {
+    await store.addAccount(id, id, madeUpKey());
+    await store.ctx.secrets.delete(`hiveku.key.${id}`);
+  }
+  assert.equal(await store.getKey(A), undefined);
+  assert.equal(await store.otherHolderOfKey(A), undefined);
+});
+
+test('an archived account comes back into the list when its key is pasted, with its folder', async (t) => {
+  const { store, base } = await storeAnswering(t, { data: [account()], total: 1 });
+  await store.addAccount(A, 'Northwind Coffee', madeUpKey());
+  await store.setFolder(A, '/made/up/northwind');
+  await store.archive(A);
+  await store.signIn(madeUpKey(), base);
+  assert.deepEqual(store.allRecords().map((r) => r.accountId), [A]);
+  assert.deepEqual(store.listArchived(), []);
+  assert.equal(store.getFolder(A), '/made/up/northwind');
+});
+
 test('an answer that names no account still keeps the key, under a name made from it', async (t) => {
   const { store, base } = await storeAnswering(t, { data: [], total: 0 });
   const key = madeUpKey();

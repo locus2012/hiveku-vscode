@@ -47,6 +47,16 @@ test('hiveku.baseUrl and hiveku.appUrl are machine-scoped in package.json (C1) a
   assert.match(body('signOut'), /await checkRemovable\(existingFolder, removableCtx\)/);
 });
 
+test('Remove Account asks right before the revoke whether another account uses the key, and then leaves the key alone', () => {
+  const signOut = body('signOut');
+  assert.match(
+    signOut,
+    /const keyStaysFor = await accounts\.otherHolderOfKey\(record\.accountId\);\s*const revoked = keyStaysFor \? false : await revokeAccountKey\(record\);\s*await accounts\.signOut\(record\.accountId\);/,
+  );
+  // The one place that revokes a key.
+  assert.equal(SRC.match(/revokeAccountKey\(/g)?.length, 2);
+});
+
 test("the store's refusals go to the watcher, and the watcher asks the website at the machine-scoped app address", () => {
   assert.match(SRC, /accounts\.setKeyRefusedListener\(\(accountId, key\) => keyWatcher\?\.onRefused\(accountId, key\)\)/);
   assert.match(SRC, /ask: \(opts\) => askKeyStanding\(\{ \.\.\.opts, userAgent: hivekuUserAgent\(\) \}\)/);
