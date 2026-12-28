@@ -34,6 +34,8 @@ export interface StatusResult {
   only_local: Array<{ path: string }>;
   only_remote: Array<{ path: string }>;
   same_count: number;
+  /** Files Your site has and leaves out of its download, as ones that hold a key, among those not in `local`: never in only_remote. */
+  left_out_of_download: Array<{ path: string }>;
 }
 
 export interface CommitSummary {
@@ -90,6 +92,10 @@ export interface CheckoutTree {
   uncommitted?: boolean;
   next_cursor?: string | null;
   total_files?: number;
+  /** The ones of this page that Hiveku lost the picture of: counted, and not among `files`. */
+  asset_store_missing_paths?: string[];
+  /** Set by checkoutTree: not all of Hiveku's files came, however often it was read. */
+  partial?: boolean;
 }
 
 export interface MergeResult {
@@ -178,6 +184,39 @@ export interface SnapshotResult {
   download_url: string;
   file_count: number;
   compression: 'gzip' | 'none';
+  /** The files the answer says are missing from the download although Hiveku has them. */
+  not_packed: NotPacked;
+}
+
+/** Files Hiveku has and left out of a download. `cut`: it counted more than it named, so any file may be one. */
+export interface NotPacked {
+  paths: string[];
+  cut: boolean;
+}
+
+/**
+ * Read them from the answer or from the list Hiveku packs with the download (download.ts onPackedList); both have the same
+ * names. A download leaves out files that look like keys (`left_out`), since its link works for anyone who holds it, and
+ * pictures it could not read or had no room for. The answer names at most 200 of a kind and counts them all; the packed
+ * list names every one. Both leave a list away when it is empty.
+ */
+export function readNotPacked(raw: unknown): NotPacked {
+  const from = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const paths: string[] = [];
+  let cut = false;
+  for (const [list, total] of [
+    ['left_out', 'left_out_count'],
+    ['unreadable_asset_paths', ''],
+    ['over_limit_asset_paths', 'over_limit_asset_count'],
+  ]) {
+    const entries = Array.isArray(from[list]) ? (from[list] as unknown[]) : [];
+    const named = strings(entries.map((e) => (e && typeof e === 'object' ? (e as { path?: unknown }).path : e)))
+      .map((p) => p.replace(/^(?:\.?\/)+/, ''))
+      .filter(Boolean);
+    paths.push(...named);
+    if (named.length < Math.max(entries.length, Number(from[total]) || 0)) cut = true;
+  }
+  return { paths, cut };
 }
 
 interface JobStatus {
@@ -228,7 +267,7 @@ export async function snapshotUrl(
       const result = job.result as { data?: SnapshotResult } | SnapshotResult | undefined;
       const snap = (result as { data?: SnapshotResult })?.data ?? (result as SnapshotResult);
       if (!snap?.download_url) throw new Error('Snapshot succeeded but returned no download_url');
-      return snap;
+      return { ...snap, not_packed: readNotPacked(snap) };
     }
 
     if (onProgress) {
@@ -253,6 +292,7 @@ export async function filesStatus(
     only_local: data.only_local ?? [],
     only_remote: data.only_remote ?? [],
     same_count: data.same_count ?? 0,
+    left_out_of_download: data.left_out_of_download ?? [],
   };
 }
 
@@ -303,7 +343,8 @@ export interface LeftOutEntry {
 
 export interface BulkSaveResult {
   summary: BulkSaveSummary;
-  results: Array<{ path: string; ok: boolean; error?: string; version?: number }>;
+  /** `stored_path`: where Hiveku put it. On Your site a folder keeps the spelling it has there, so it can differ from `path`. */
+  results: Array<{ path: string; ok: boolean; error?: string; version?: number; stored_path?: string }>;
   working_tree_etag?: string | null;
   preview_effect?: unknown;
   partial: boolean;
@@ -330,6 +371,24 @@ export function serverManagedSkipped(commit: { skipped?: unknown } | undefined):
   const skipped = commit?.skipped;
   if (!skipped || typeof skipped !== 'object') return [];
   return strings((skipped as { server_managed_paths?: unknown }).server_managed_paths);
+}
+
+/** Hiveku's codes for one file it will not take as it is, with the file's name beside them. */
+const NEVER_TAKEN = new Set(['protected_file', 'invalid_file_path', 'base64_not_utf8_text', 'editor_map_lock_refused']);
+/** Its codes for a full storage, which only a deletion changes. */
+const STORAGE_FULL = new Set(['storage_limit_reached', 'media_storage_limit', 'media_storage_safety_limit']);
+
+/**
+ * The ones of `sent` that a failed save says Hiveku never takes. Only by the codes above: any other failure, also one that
+ * names a file, may be over the next time, or be about who saves.
+ */
+export function neverTaken(e: unknown, sent: string[]): string[] {
+  const answer = (e instanceof McpToolError ? e.payload : undefined) as { details?: unknown } | undefined;
+  const d = (answer?.details ?? {}) as { code?: string; file_path?: unknown; protected_files?: unknown };
+  if (STORAGE_FULL.has(d.code ?? '')) return sent;
+  if (!NEVER_TAKEN.has(d.code ?? '')) return [];
+  const named = [d.file_path, ...(Array.isArray(d.protected_files) ? d.protected_files.map((f: { path?: unknown } | null) => f?.path) : [])];
+  return sent.filter((p) => named.includes(p));
 }
 
 export async function filesBulkSave(
@@ -369,33 +428,38 @@ export async function filesBulkSave(
   };
 }
 
+/** False: Hiveku kept the file. It does that where a save has just put one under the old name of its folder. */
 export async function fileDelete(
   client: HivekuMcpClient,
   projectId: string,
   filePath: string,
   branch?: string,
-): Promise<void> {
-  await client.callToolJson<unknown>('project_file_delete', {
+): Promise<boolean> {
+  const res = await client.callToolJson<unknown>('project_file_delete', {
     project_id: projectId,
     file_path: filePath,
     ...branchArg(branch),
   });
+  return readSibling(res, 'deleted') !== false;
 }
 
+/** `stored`: where it is. `newer`: Hiveku kept a newer picture there, and did not take this one. `had`: it had this one by this name, and changed nothing. */
 export async function assetsUpload(
   client: HivekuMcpClient,
   projectId: string,
   filePath: string,
   base64Content: string,
   mimeType?: string,
-): Promise<void> {
-  await client.callToolJson<unknown>('assets_upload', {
+): Promise<{ stored: string; newer: boolean; had: boolean }> {
+  const res = await client.callToolJson<unknown>('assets_upload', {
     project_id: projectId,
     file_path: filePath,
     content: base64Content,
     ...(mimeType ? { mime_type: mimeType } : {}),
     source_type: 'vscode_push',
   });
+  const asset = unwrap<{ file_path?: string; asset_status?: string } | null>(res);
+  return { stored: asset?.file_path ?? filePath, newer: asset?.asset_status === 'asset_newer', had: asset?.asset_status === 'already_in_store' };
 }
 
 export async function vcsBranchCreate(

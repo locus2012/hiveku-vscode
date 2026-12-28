@@ -345,7 +345,13 @@ export async function checkoutTree(
   client: HivekuMcpClient,
   projectId: string,
   branch: string,
-  opts: { pageFiles?: number; onPage?: (filesSoFar: number, totalFiles?: number) => void; onNote?: (note: string) => void } = {},
+  opts: {
+    pageFiles?: number;
+    onPage?: (filesSoFar: number, totalFiles?: number) => void;
+    onNote?: (note: string) => void;
+    /** What to hold of each file. Without it the whole site is in memory at the end, its pictures too. */
+    hold?: (file: api.CheckoutTree['files'][number]) => api.CheckoutTree['files'][number];
+  } = {},
 ): Promise<api.CheckoutTree> {
   const limit = opts.pageFiles ?? CHECKOUT_PAGE_FILES;
   const onMain = !branch || branch === 'main';
@@ -356,6 +362,7 @@ export async function checkoutTree(
     let last: api.CheckoutTree | undefined;
     let cursor: string | null = null;
     const cursors = new Set<string>();
+    const lost = new Set<string>();
     let restart = false;
     for (let page = 0; ; page++) {
       if (page >= CHECKOUT_MAX_PAGES) throw new Error(`Stopped reading after ${CHECKOUT_MAX_PAGES} pages; the tree never ended.`);
@@ -370,7 +377,8 @@ export async function checkoutTree(
         restart = true;
         break;
       }
-      for (const f of Array.isArray(answer.files) ? answer.files : []) files.set(f.path, f);
+      for (const f of Array.isArray(answer.files) ? answer.files : []) files.set(f.path, opts.hold ? opts.hold(f) : f);
+      for (const p of Array.isArray(answer.asset_store_missing_paths) ? answer.asset_store_missing_paths : []) lost.add(p);
       last = answer;
       opts.onPage?.(files.size, typeof answer.total_files === 'number' ? answer.total_files : undefined);
       const next = typeof answer.next_cursor === 'string' && answer.next_cursor ? answer.next_cursor : null;
@@ -393,9 +401,10 @@ export async function checkoutTree(
       uncommitted: first.uncommitted,
     };
     lastRead = tree;
-    const expected = last.total_files;
-    if (typeof expected === 'number' && expected !== files.size) {
+    const expected = typeof last.total_files === 'number' ? last.total_files - lost.size : undefined;
+    if (expected !== undefined && expected !== files.size) {
       opts.onNote?.(`Read ${files.size} of ${expected} files of ${onMain ? 'Your site' : `"${branch}"`}; it changed while downloading.`);
+      tree.partial = true;
       if (attempt < CHECKOUT_ATTEMPTS) continue;
     }
     return tree;
@@ -592,6 +601,180 @@ function count(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+// ── This folder's own changes, before a re-download ───────────────────────────
+
+/** This folder's own changes by kind, as Changes lists them. */
+export interface LocalChanges {
+  modified: number;
+  added: number;
+  deleted: number;
+  /**
+   * Your site: only text files are compared there (workspace.ts buildManifest), so a changed picture is in no count. Not
+   * set when the download that follows leaves pictures alone.
+   */
+  textOnly?: boolean;
+  /** Edited files that a Pull of Your site leaves as they are, since Hiveku leaves them out of its download. In no other count. */
+  kept?: number;
+  /**
+   * The folder holds a download that stopped before its end (incoming.ts unfinishedSentence): the counts then hold files it
+   * did not reach, and neither a Push nor a version keeps anything, since both wait for a Pull.
+   */
+  unfinished?: string;
+}
+
+export function localChangeCount(changes: LocalChanges): number {
+  return changes.modified + changes.added + changes.deleted;
+}
+
+/**
+ * What a re-download does to this folder's own changes, for the prompt before a Pull, a Switch, a Revert or a Go back.
+ *
+ * `copyOf` is what is written here. A Pull or a Re-download writes the latest of what the counts were made against, so
+ * each kind has its end: an edited file is replaced, one that is only here goes, and one deleted here comes back. A
+ * Switch writes another branch, and a Go back or a Revert an older version: an edited file may not be in it, and one
+ * deleted here may stay gone, so one sentence stands for all kinds.
+ *
+ * Where a file goes depends on what is downloaded: Your site's snapshot moves it to the trash (scm.ts pullFiles); a
+ * branch's tree, and every Switch, deletes it (placing.ts materializeTree), a picture excepted, which goes to the trash
+ * there too and is told afterwards (setAsideMessage). Empty when there are no changes. `null`
+ * means they could not be counted: the prompt then says what would happen to any, never nothing.
+ *
+ * On Your site, Push sends pictures and Save a version does not (scm.ts push, commit), so "Push or save a version first"
+ * needs that said.
+ */
+export function localChangesLine(changes: LocalChanges | null, newFiles: 'trash' | 'delete', copyOf: 'latest' | 'branch' | 'version'): string {
+  const goes = newFiles === 'trash' ? 'goes to the trash' : 'is deleted for good';
+  const go = newFiles === 'trash' ? 'go to the trash' : 'are deleted for good';
+  const becomes = `the folder becomes a copy of that ${copyOf}, and a new or edited file that is not in it ${goes}`;
+  if (!changes) {
+    const what = copyOf === 'latest' ? `Any file you edited is replaced with Hiveku's copy, and any file that is only here ${goes}` : `Any there are will be lost: ${becomes}`;
+    const pictures = newFiles === 'trash' ? ' Push also sends pictures and other files that are not text; a saved version does not.' : '';
+    return `The local changes in this folder could not be counted. ${what}. Push or save a version first to keep them.${pictures}`;
+  }
+  const total = localChangeCount(changes);
+  if (total <= 0) return '';
+  const pictures = changes.textOnly ? ` Pictures and other files that are not text are not counted.${changes.unfinished ? '' : ' Push sends them too; a saved version does not.'}` : '';
+  const keep = `${changes.unfinished ? 'Copy the files you edited somewhere else first to keep them.' : `Push or save a version first to keep ${total === 1 ? 'it' : 'them'}.`}${pictures}`;
+  const before = changes.unfinished ? `${changes.unfinished} So some of the changes counted here are not your own.\n\n` : '';
+  if (copyOf !== 'latest') {
+    return `${before}${count(total, 'local change', 'local changes')} in this folder ${total === 1 ? 'is' : 'are'} lost: ${becomes}. ${keep}`;
+  }
+  const { modified, added, deleted } = changes;
+  const parts: string[] = [];
+  if (modified) parts.push(`${count(modified, 'edited file is', 'edited files are')} replaced with Hiveku's copy`);
+  if (added) parts.push(`${count(added, 'file that is', 'files that are')} only here ${added === 1 ? goes : go}`);
+  if (deleted) parts.push(`${count(deleted, 'file you deleted comes', 'files you deleted come')} back`);
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0];
+  const kept = changes.kept ? ` ${count(changes.kept, 'edited file that holds a key stays as it is', 'edited files that hold a key stay as they are')}: Hiveku leaves such files out of its download.` : '';
+  return `${before}${count(total, 'local change', 'local changes')} in this folder: ${list}.${kept} ${keep}`;
+}
+
+/**
+ * The question about files that were edited or added here after localChangesLine's count, by name: nobody was asked about
+ * them. `trashed`: how many files a Go back has moved to the trash before it.
+ */
+export function changedSinceQuestion(paths: readonly string[], newFiles: 'trash' | 'delete', trashed = 0): { message: string; detail: string } {
+  const goes = newFiles === 'trash' ? 'goes to the trash' : 'is deleted for good';
+  const already = trashed > 0 ? ` ${count(trashed, 'file that the older version does not have is', 'files that the older version does not have are')} in the trash already.` : '';
+  return {
+    message: `${count(paths.length, 'file', 'files')} in this folder changed in the meantime. Go on?`,
+    detail: `Edited or added after the changes were counted: ${firstFive(paths)}. If you go on, each is replaced with Hiveku's copy, or ${goes} if it is not in the download. Cancel to leave them as they are.${already}`,
+  };
+}
+
+const firstFive = (paths: readonly string[]): string => paths.slice(0, 5).join(', ') + (paths.length > 5 ? ` and ${paths.length - 5} more` : '');
+
+/** What is said about files that changed while a download was being written: it left them alone. */
+export function leftAloneSentence(paths: readonly string[]): string {
+  const one = paths.length === 1;
+  return `${count(paths.length, 'file', 'files')} changed in this folder while Hiveku's files were being written, so ${one ? 'it was' : 'they were'} left as ${one ? 'it is' : 'they are'}: ${firstFive(paths)}.`;
+}
+
+/** What is said about text files that a download has none of and that could not be removed: a Push would bring them back. */
+export function notRemovedSentence(paths: readonly string[]): string {
+  const one = paths.length === 1;
+  return `${count(paths.length, 'file', 'files')} that ${one ? 'is' : 'are'} not in the download could not be removed and stayed as ${one ? 'it is' : 'they are'}: ${firstFive(paths)}. Delete ${one ? 'it' : 'them'} yourself if ${one ? 'it' : 'they'} should not go to Hiveku with your next Push.`;
+}
+
+/**
+ * Hiveku has two files that are one file here, by names that differ in letter case: `other` and `here`. `step`: a Pull, which
+ * brought the one by the name `here`, or a Push, which does not delete the other one.
+ */
+export function twoNamesSentence([other, here]: readonly [string, string], step: 'pull' | 'push', branch: string, more: number): string {
+  const why = step === 'pull' ? `, and it follows ${here}. ${other} may be` : `, so ${other} is not deleted. It may be`;
+  return (
+    `Hiveku has ${other} and ${here}, which have different contents. In this folder they are one file${why} somebody else's work. ` +
+    `If you do not need it, open this site's chat in the Hiveku app and ask it to delete ${other} on ${branch === 'main' ? 'Your site' : `the branch "${branch}"`}. Then pull.` +
+    (PICTURE.test(other) ? ' Keep a copy first if you are not sure.' : '') +
+    (more > 0 ? ` The same goes for ${count(more, 'other file', 'other files')}: see the Hiveku output.` : '')
+  );
+}
+
+/** Why Discard does nothing: `rel` is gone here, and its name opens `stands`. `renamed`: Hiveku has none by that name. */
+export function notDiscardedSentence(rel: string, stands: string, renamed: boolean): string {
+  return (
+    `Not discarded: ${rel} and ${stands} are one file in this folder, and discarding would put Hiveku's ${rel} over your ${stands}.` +
+    (renamed ? ` To undo the rename, discard ${stands} first, then ${rel}.` : '')
+  );
+}
+
+/** What a Pull fails with when nothing came out of a download in which Hiveku counts files. */
+export function nothingCameSentence(counted: number): string {
+  return `The download could not be read: Hiveku counts ${count(counted, 'file', 'files')} in it, and none came out, so none were put into this folder. Pull again in a moment.`;
+}
+
+/** What is said about files that got no conflict markers, because they hold changes of this person's. */
+export function noMarkersSentence(paths: readonly string[]): string {
+  const one = paths.length === 1;
+  return `No conflict markers were written into ${count(paths.length, 'file', 'files')}, because ${one ? 'it has' : 'they have'} changes of your own or ${one ? 'is' : 'are'} kept for this folder only: ${firstFive(paths)}. Save or discard your changes, then merge again.`;
+}
+
+/** What is said about key files that a Push leaves out. */
+export function keysNotSentSentence(paths: readonly string[]): string {
+  return `${count(paths.length, 'file was', 'files were')} not sent, because ${paths.length === 1 ? 'it has' : 'they have'} the name or the content of a key file: ${firstFive(paths)}.`;
+}
+
+const PICTURE = /\.(png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff)$/i;
+
+/**
+ * What a download did with the pictures, fonts, videos and other files that are not text that were different in this
+ * folder (scm.ts picturesAside): `moved` went to the trash, `kept` could not and stayed. `arrived`: Hiveku's copy of each
+ * moved one is in the folder. `goneMoved` and `goneKept`: the same for the ones the download has none of. `compared`: a
+ * Switch could tell the unchanged ones, which go without a word, from the others.
+ */
+export function setAsideMessage(
+  moved: readonly string[],
+  kept: readonly string[],
+  arrived: boolean,
+  goneMoved: readonly string[] = [],
+  goneKept: readonly string[] = [],
+  compared = true,
+): string {
+  const pictures = [...moved, ...kept, ...goneMoved, ...goneKept].every((p) => PICTURE.test(p));
+  const files = (n: number): string => (pictures ? count(n, 'picture', 'pictures') : count(n, 'file', 'files'));
+  const out: string[] = [];
+  if (moved.length > 0) {
+    const one = moved.length === 1;
+    out.push(`${files(moved.length)} that ${one ? 'was' : 'were'} different here went to the trash.`);
+    if (arrived) out.push(one ? "Hiveku's copy is in its place." : "Hiveku's copies are in their place.");
+    else out.push(`${one ? "Hiveku's copy" : "Not all of Hiveku's copies"} could ${one ? 'not ' : ''}be written: pull again, or take yours back out of the trash.`);
+  }
+  if (goneMoved.length > 0) out.push(`${files(goneMoved.length)} that ${goneMoved.length === 1 ? 'is' : 'are'} not in the download went to the trash.`);
+  if (kept.length > 0) {
+    const one = kept.length === 1;
+    out.push(
+      `${files(kept.length)} that ${one ? 'is' : 'are'} different here could not be moved to the trash and stayed as ${one ? 'it is' : 'they are'}. ` +
+        `For Hiveku's ${one ? 'copy, move yours' : 'copies, move yours'} somewhere else and pull again.`,
+    );
+  }
+  if (goneKept.length > 0) {
+    const one = goneKept.length === 1;
+    out.push(`${files(goneKept.length)} that ${one ? 'is' : 'are'} not in the download could not be moved to the trash and stayed as ${one ? 'it is' : 'they are'}.`);
+  }
+  if (!compared) out.push("They could not be compared with Hiveku's first, so unchanged ones may be among them.");
+  return out.join(' ');
+}
+
 /** The lines of the "Go back?" modal, built from the dry run. Plain words; never a path. */
 export function rollbackPlanLines(dry: RollbackDryRun): string[] {
   const lines: string[] = [];
@@ -616,7 +799,7 @@ export function rollbackPlanLines(dry: RollbackDryRun): string[] {
     );
   }
   if (dry.auto_version?.will_create) {
-    lines.push(`Changes that aren't a version yet are saved first as "${dry.auto_version.name}", so nothing is lost.`);
+    lines.push(`Changes on Hiveku that aren't a version yet are saved first as "${dry.auto_version.name}".`);
   }
   if (dry.assets_affected || (dry.skipped?.shared_assets?.length ?? 0) > 0) {
     lines.push('Images in the shared image library are not changed.');
@@ -672,10 +855,12 @@ export function notVersionedYetSentence(_branch?: string): string {
  * - notes: only the assistant's notes changed since the last version;
  * - unknown: Hiveku could not say (the status read failed);
  * - unsupported: an older server (no project_vcs_status), which cannot say.
+ * `twoNames`: Hiveku has two files that are one here, so this folder does not match it.
  */
 export type NothingToSend = 'clean' | 'notes' | 'unknown' | 'unsupported';
 
-export function nothingToSaveMessage(why: NothingToSend): string {
+export function nothingToSaveMessage(why: NothingToSend, twoNames = false): string {
+  if (twoNames) return `Nothing else to save.${why === 'unknown' ? ' Hiveku could not say whether everything is a version yet; try again in a moment.' : ''}`;
   switch (why) {
     case 'clean':
       return 'Nothing to save: this folder matches Hiveku and everything is already a version.';

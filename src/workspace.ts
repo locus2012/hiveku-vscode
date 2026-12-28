@@ -5,6 +5,7 @@
  */
 
 import * as crypto from 'crypto';
+import { createReadStream } from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { DiskProbe, UNKNOWN_ON_DISK, foldName, windowsCannotStore } from './diskNames';
@@ -479,8 +480,25 @@ export function storedHashOf(buf: Buffer): { encoding: 'utf-8' | 'base64'; hash:
   return { encoding: 'utf-8', hash: sha256(asUtf8) };
 }
 
+/**
+ * Whether Hiveku would refuse this file for its size. It reads 30 MB of one call (31,457,280 bytes), so the file as it stands in
+ * the JSON, with 100 KB left for the rest of the call. A save takes 20 MB as it stores them, where a file that is not text is
+ * base64 after a mark; a picture for the asset store does not go by a save.
+ */
+export function isTooBig(rel: string, buf: Buffer, encoding: 'utf-8' | 'base64'): boolean {
+  const base64 = Math.ceil(buf.length / 3) * 4;
+  if ((encoding === 'base64' ? base64 : Buffer.byteLength(JSON.stringify(buf.toString('utf8')))) > 31_350_000) return true;
+  if (encoding === 'base64' && isCdnServableAssetPath(rel)) return false;
+  return (encoding === 'base64' ? BINARY_SENTINEL.length + base64 : buf.length) > 20 * 1024 * 1024;
+}
+
 export function treeFileHash(content: string, encoding: 'utf-8' | 'base64'): string {
   return sha256(encoding === 'base64' ? `${BINARY_SENTINEL}${content}` : content);
+}
+
+/** Whether `bytes` are the file with this treeFileHash, in whichever form Hiveku keeps it (an SVG as text, or as a picture). */
+export function isTreeFile(bytes: Buffer, hash: string | undefined): boolean {
+  return hash === sha256(bytes) || hash === treeFileHash(bytes.toString('base64'), 'base64');
 }
 
 export function isCdnServableAssetPath(filePath: string): boolean {
@@ -512,52 +530,81 @@ export function isSnapshotAssetPath(filePath: string): boolean {
 }
 
 /**
- * Make the working tree match a branch tree: write every safe tree file and
- * delete tracked local files not in the tree. Never writes outside `root`,
- * never follows symlinks, and never touches ignored/local-only files, nor
- * Hiveku's own files or ones it left out of a save (`opts.keep`; by default
- * readLeftOut for the folder's branch): a tree that holds an old copy of one
- * does not replace this folder's, and a tree without one does not delete it.
- * Returns the tree paths it left unwritten because the disk opens them as one
- * of those, or cannot say which file they open (keptPathOnDisk), each with
- * that kept path (or UNKNOWN_ON_DISK).
+ * Whether the file `local` is a picture, font, video or other file that is not text. Your site's Changes does not count
+ * one that holds a NUL (buildManifest). An SVG is text and counted; it is a picture all the same.
  */
-export async function materializeTree(
-  root: string,
-  files: Array<{ path: string; content: string; encoding: 'utf-8' | 'base64' }>,
-  opts: { keep?: ReadonlySet<string> } = {},
-): Promise<Array<{ path: string; keptOnDisk: string }>> {
-  const want = new Set<string>();
-  const keep = opts.keep ?? (await readLeftOut(root));
-  const probe = new DiskProbe(root);
-  const caseTwins: Array<{ path: string; keptOnDisk: string }> = [];
-  for (const f of files) {
-    const clean = typeof f.path === 'string' ? f.path.replace(/^\/+/, '') : '';
-    const keptOnDisk = keptPathOnDisk(root, clean, keep, probe);
-    if (keptOnDisk) {
-      caseTwins.push({ path: clean, keptOnDisk });
+export async function isPicture(local: string): Promise<boolean> {
+  if (isSnapshotAssetPath(local)) return true;
+  for await (const chunk of createReadStream(local) as AsyncIterable<Buffer>) if (chunk.includes(0)) return true;
+  return false;
+}
+
+/**
+ * Give files and folders here the spelling Hiveku has. On a disk that folds names, a tree's Index.html is
+ * written into this folder's index.html, and that entry keeps its old name: Changes then listed Index.html as deleted
+ * and index.html as added, and the next save renamed the page on Hiveku. `all` are the files Hiveku has, and `paths` the
+ * ones of them whose names may be given. The others only protect a name.
+ *
+ * An entry keeps its name when Hiveku has that name there too (this disk can hold only one of the two), when two of
+ * Hiveku's names open it, in a folder that has another name here than on Hiveku (Hiveku has no such path, or it is
+ * another of its folders), and where a write is refused (safeProjectTarget: a file this folder keeps, one the disk cannot
+ * place, a symlink). So does a folder above one of Hiveku's own files (serverManaged.ts), also before that file is there,
+ * or above a file Hiveku left out of a save (`keep`): both lists name a file by its path in exact letter case, so under
+ * Data/ this folder's data/marketing/brand.json would be a site file, sent by the next save and deleted by the next Pull.
+ * A rename the system refuses leaves the old spelling, listed as before.
+ */
+export async function takeHivekuSpelling(root: string, paths: readonly string[], keep: ReadonlySet<string>, all = paths): Promise<void> {
+  const given = new Set(paths.flatMap((p) => p.split('/').map((_, i, segments) => segments.slice(0, i + 1).join('/'))));
+  const namesIn = new Map<string, Set<string>>();
+  for (const p of all) {
+    const segments = p.split('/');
+    segments.forEach((name, i) => {
+      const dir = segments.slice(0, i).join('/');
+      const names = namesIn.get(dir) ?? new Set<string>();
+      namesIn.set(dir, names.add(name));
+    });
+  }
+  const folded = (rel: string): string => rel.split('/').map((seg) => foldName(seg)).join('/');
+  const kept = [...keep, ...SERVER_MANAGED_PATHS, ...SERVER_MANAGED_PREFIXES].map(folded);
+  /** Hiveku's folders and files that have another name here. */
+  const otherwise = new Set<string>();
+  // A folder sorts before what is in it, so it has its new name when the names in it are asked for.
+  for (const [dir, names] of [...namesIn].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const at = (name: string): string => (dir ? `${dir}/${name}` : name);
+    if (otherwise.has(dir)) {
+      for (const name of names) otherwise.add(at(name));
       continue;
     }
-    const abs = await safeProjectTarget(root, f.path, keep, probe);
-    if (!abs) continue;
-    want.add(clean);
-    // The name the disk holds this file under (index.html for a tree's Index.html on a Mac or Windows): the
-    // deletion pass below reads names from the disk, so a tree that renames a file by letter case keeps it.
-    const onDisk = probe.onDisk(clean);
-    if (onDisk !== UNKNOWN_ON_DISK) want.add(onDisk);
-    await fs.mkdir(path.dirname(abs), { recursive: true });
-    const buf = f.encoding === 'base64' ? Buffer.from(f.content, 'base64') : Buffer.from(f.content, 'utf8');
-    await fs.writeFile(abs, buf);
-  }
-  for (const rel of await walkFiles(root, keep)) {
-    // A local name the disk cannot place is never deleted: the disk cannot say which file the delete would take
-    // (on Windows, a name ending in a dot or a space, which an older version may have written). walkFiles already
-    // leaves such a Windows name out; this is the second check.
-    if (!want.has(rel) && probe.onDisk(rel) !== UNKNOWN_ON_DISK) {
-      await fs.rm(path.join(root, rel), { force: true }).catch(() => undefined);
+    const probe = new DiskProbe(path.join(root, dir));
+    const nameFor = new Map<string, string | null>();
+    for (const name of names) {
+      const entry = probe.onDisk(name);
+      if (entry === name) continue;
+      otherwise.add(at(name));
+      if (entry === UNKNOWN_ON_DISK || names.has(entry)) continue;
+      nameFor.set(entry, nameFor.has(entry) ? null : name);
+    }
+    // One for all renames in this folder: a new one for each file would read the whole folder every time.
+    const disk = new DiskProbe(root);
+    for (const [entry, name] of nameFor) {
+      if (name === null || !given.has(at(name)) || kept.some((p) => p.startsWith(`${folded(at(entry))}/`))) continue;
+      // Nor a folder in which something would then keep a name that Hiveku has not in it. What is in it here, and Hiveku's names for
+      // each. Only what Hiveku has under this one spelling of the folder is seen here, not what it has under another one.
+      const inside = new Map<string, Set<string>>();
+      const depth = at(name).split('/').length;
+      for (const p of namesIn.has(at(name)) ? all : []) {
+        if (!p.startsWith(`${at(name)}/`)) continue;
+        const [here, theirs] = [disk.onDisk(p), p].map((q) => q.split('/').slice(depth));
+        theirs.forEach((_, i) => {
+          const own = here.slice(0, i + 1).join('/');
+          inside.set(own, (inside.get(own) ?? new Set<string>()).add(theirs.slice(0, i + 1).join('/')));
+        });
+      }
+      if ([...inside].some(([own, theirs]) => !theirs.has(own) && (theirs.size > 1 || !given.has(at(`${name}/${[...theirs][0]}`))))) continue;
+      const target = await safeProjectTarget(root, at(name), keep, disk);
+      if (target) await fs.rename(path.join(path.dirname(target), entry), target).then(() => otherwise.delete(at(name)), () => undefined);
     }
   }
-  return caseTwins;
 }
 
 // ── Baseline manifest: remote state at last pull/commit ────────────────────────
@@ -606,8 +653,15 @@ export async function readBaseManifest(root: string): Promise<ManifestEntry[] | 
   }
 }
 
-export async function captureBaseline(root: string): Promise<void> {
-  await writeBaseManifest(root, await buildManifest(root));
+/**
+ * Record what Hiveku has, which after a download is what is here, without `except`: files Pull left alone or could not
+ * write. `kept`: files Pull kept because Hiveku left them out of the download. What came of them is not known, so what was
+ * recorded for one stays: with this folder's bytes, an edited key file would read as changed on Hiveku from then on, and
+ * with nothing, a Push would not notice that a teammate had replaced it.
+ */
+export async function captureBaseline(root: string, except: ReadonlySet<string> = new Set(), kept: ReadonlySet<string> = new Set()): Promise<void> {
+  const before = kept.size > 0 ? ((await readBaseManifest(root)) ?? []).filter((e) => kept.has(e.path)) : [];
+  await writeBaseManifest(root, [...(await buildManifest(root)).filter((e) => !except.has(e.path) && !kept.has(e.path)), ...before]);
 }
 
 /** Read `.hiveku/project.json` without following symlinks and with a size cap. */

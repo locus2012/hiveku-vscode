@@ -105,7 +105,10 @@ function scmFor(f, c) {
 const tree = (branch, files, etag = null) => ({
   data: { branch_name: branch, files: files.map(([p, content]) => ({ path: p, content, encoding: 'utf-8' })), head_commit_id: 'h1', working_tree_etag: etag, next_cursor: null, total_files: files.length },
 });
-const saved = (n, etag) => ({ data: { summary: { total: n, succeeded: n, failed: 0 }, results: [], working_tree_etag: etag } });
+/** A save that took every file, with a row for each, as Hiveku answers it. */
+const saved = (etag) => ({ files }) => ({
+  data: { summary: { total: files.length, succeeded: files.length, failed: 0 }, results: files.map((f) => ({ path: f.path, ok: true, stored_path: f.path })), working_tree_etag: etag },
+});
 const commits = (c) => c.seen.filter((s) => s.name === 'project_vcs_commit');
 
 /** project_vcs_branches: `first` for the first read, `later` for every read after it. */
@@ -140,9 +143,9 @@ describe('push: only a push that fully landed becomes a version', () => {
     const c = client(NEW_TOOLS, {
       project_vcs_checkout: tree('feat/x', [['src/a.ts', 'old'], ['src/gone.ts', 'x']], 'e1'),
       project_vcs_branches: branchesThen({ working_tree_etag: 'e1' }, { working_tree_etag: 'e1' }),
-      project_files_bulk_save: () => {
+      project_files_bulk_save: (args) => {
         cancelToken.isCancellationRequested = true;
-        return saved(1, 'e2');
+        return saved('e2')(args);
       },
       project_file_delete: { data: { ok: true } },
       project_vcs_commit: { data: { id: 'v1', promoted: true } },
@@ -163,7 +166,7 @@ describe('push: only a push that fully landed becomes a version', () => {
     const f = await folder({ 'src/app/about/page.tsx': 'new' });
     const c = client(NEW_TOOLS, {
       project_vcs_checkout: tree('main', [['src/app/about/page.tsx', 'old']]),
-      project_files_bulk_save: saved(1),
+      project_files_bulk_save: saved(),
       project_files_status: { data: { changed: [], only_local: [], only_remote: [] } },
       project_vcs_commit: { data: { id: 'v1', promoted: true } },
     });
@@ -179,7 +182,7 @@ describe('push: only a push that fully landed becomes a version', () => {
       project_vcs_checkout: tree('feat/x', [['src/a.ts', 'old']], 'e1'),
       // The guard's read sees e1; any later read sees someone else's save.
       project_vcs_branches: branchesThen({ working_tree_etag: 'e1' }, { working_tree_etag: 'e-someone-else' }),
-      project_files_bulk_save: saved(2, 'e2'),
+      project_files_bulk_save: saved('e2'),
       project_vcs_commit: { data: { id: 'v1', promoted: true } },
     });
     const scm = scmFor(f, c);
