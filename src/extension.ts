@@ -898,6 +898,9 @@ async function signIn(): Promise<void> {
       async () => {
         const record = await accounts.signIn(key, baseUrl());
         signedInId = record.accountId;
+        // The sidebar may be filtered to another account, such as the old "key-…" one: show the account just added.
+        const filter = tree.accountFilterValue.toLowerCase();
+        if (![record.label, record.accountId].some((text) => text.toLowerCase().includes(filter))) tree.setAccountFilter('');
         vscode.window.showInformationMessage(`Connected Hiveku account: ${record.label}`);
       },
     );
@@ -952,13 +955,18 @@ async function signOut(node?: { record: AccountRecord }): Promise<void> {
   };
   const preCheck = existingFolder ? await checkRemovable(existingFolder, removableCtx) : null;
   const canDeleteLocally = !!existingFolder && !!preCheck?.ok && !('gone' in preCheck);
+  const sharesKeyWith = await accounts.otherHolderOfKey(record.accountId);
 
   const options: Array<{ label: string; detail: string; value: 'disconnect' | 'archive' | 'delete' }> = [
     {
       label: '$(plug) Disconnect',
-      detail: ownedByDesktop
-        ? 'Disconnect this account in VS Code and revoke its VS Code key. Keeps its Hiveku Desktop folder untouched.'
-        : 'Disconnect this account in VS Code and revoke its key. Keeps downloaded site folders on disk.',
+      detail:
+        (sharesKeyWith
+          ? `Disconnect this account in VS Code. Its key stays active, because "${sharesKeyWith.label}" uses the same one. `
+          : ownedByDesktop
+            ? 'Disconnect this account in VS Code and revoke its VS Code key. '
+            : 'Disconnect this account in VS Code and revoke its key. ') +
+        (ownedByDesktop ? 'Keeps its Hiveku Desktop folder untouched.' : 'Keeps downloaded site folders on disk.'),
       value: 'disconnect',
     },
     {
@@ -1029,15 +1037,19 @@ async function signOut(node?: { record: AccountRecord }): Promise<void> {
     }
   }
 
-  const revoked = await revokeAccountKey(record);
+  // Asked again: an account may have come or gone while the questions were open.
+  const keyStaysFor = await accounts.otherHolderOfKey(record.accountId);
+  const revoked = keyStaysFor ? false : await revokeAccountKey(record);
   await accounts.signOut(record.accountId);
   disposeScmsForAccount(record.accountId);
   clearFilterIfAccountGone(record.accountId);
   const verb = deletedLocally ? 'Disconnected and removed local folder for' : 'Disconnected';
   vscode.window.showInformationMessage(
-    revoked
-      ? `${verb} ${record.label} and revoked its VS Code key.`
-      : `${verb} ${record.label}. Could not auto-revoke the key; revoke it in Hiveku settings if needed.`,
+    keyStaysFor
+      ? `${verb} ${record.label}. Its key stays active, because "${keyStaysFor.label}" uses the same one.`
+      : revoked
+        ? `${verb} ${record.label} and revoked its VS Code key.`
+        : `${verb} ${record.label}. Could not auto-revoke the key; revoke it in Hiveku settings if needed.`,
   );
   refreshStatusBar();
   updateSignedInContext();
